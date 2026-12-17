@@ -1,0 +1,23 @@
+# M0 sample only. M7 replaces this with the pinned firm deployment.
+# Do not put database passwords, model endpoints, or signing keys in this file.
+# Debug and seed_demo stay off. One firm runs one copy of this stack.
+
+services:
+  app:
+    image: law-firm-agent-app:unreleased
+    environment:
+      APP_ENV: production
+      DJANGO_DEBUG: "0"
+      MODEL_BACKEND: ollama
+      ALLOW_EXTERNAL_TRANSFER: "0"
+      HEARING_DEFAULT_MODE: disabled
+    restart: unless-stopped
+
+  worker:
+    image: law-firm-agent-app:unreleased
+    command: python manage.py run_worker
+    restart: unless-stopped
+
+  db:
+    image: docker.m.daocloud.io/library/postgres@sha256:d37cf83f425854e3332fe14def56d7f1562ee512fe7b7888b9754e3b62d32a85
+    restart: unless-stopped

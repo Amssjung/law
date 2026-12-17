@@ -1,0 +1,28 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>律所管理端登录</title>
+  <link rel="stylesheet" href="{% static 'manage/manage.css' %}">
+</head>
+<body>
+  <main class="panel">
+    <p class="eyebrow">Web 管理端</p>
+    <h1>律所管理端</h1>
+    <p class="note">管理身份不附带阅卷权或业务审批权。承办工作请使用桌面 APP。</p>
+    <form method="post" action="">
+      {% csrf_token %}
+      {% if form.non_field_errors %}
+        <p class="error">{{ form.non_field_errors }}</p>
+      {% endif %}
+      <label for="id_username">账号</label>
+      {{ form.username }}
+      <label for="id_password">密码</label>
+      {{ form.password }}
+      <button type="submit">进入管理端</button>
+    </form>
+  </main>
+</body>
+</html>

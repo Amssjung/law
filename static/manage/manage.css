@@ -1,0 +1,97 @@
+:root {
+  color-scheme: light;
+  font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+  background: #f4f1ea;
+  color: #1d1a16;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+}
+
+.panel {
+  width: min(32rem, calc(100% - 2rem));
+  background: #fffdf8;
+  border: 1px solid #ddd4c4;
+  border-radius: 12px;
+  padding: 1.5rem;
+  box-shadow: 0 12px 40px rgba(60, 42, 20, 0.06);
+}
+
+.eyebrow {
+  margin: 0;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-size: 0.75rem;
+  color: #8a5a2a;
+}
+
+h1 {
+  margin: 0.35rem 0 0.75rem;
+  font-size: 1.6rem;
+}
+
+.note {
+  color: #5c564e;
+  line-height: 1.5;
+}
+
+form {
+  display: grid;
+  gap: 0.45rem;
+  margin-top: 1rem;
+}
+
+label {
+  font-size: 0.92rem;
+}
+
+input {
+  font: inherit;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid #cfc4b2;
+  border-radius: 8px;
+  background: white;
+}
+
+button {
+  margin-top: 0.4rem;
+  font: inherit;
+  padding: 0.6rem 0.8rem;
+  border: 0;
+  border-radius: 8px;
+  background: #2d3a32;
+  color: #f7f4ee;
+  cursor: pointer;
+}
+
+a {
+  color: #1f4d3a;
+}
+
+.error {
+  color: #8d2b2b;
+}
+
+dl {
+  display: grid;
+  gap: 0.6rem;
+  margin: 1rem 0;
+}
+
+dl div {
+  display: grid;
+  grid-template-columns: 7rem 1fr;
+  gap: 0.5rem;
+}
+
+dt {
+  color: #6d655c;
+}
+
+dd {
+  margin: 0;
+}

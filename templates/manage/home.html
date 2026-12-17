@@ -1,0 +1,26 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>律所管理端</title>
+  <link rel="stylesheet" href="{% static 'manage/manage.css' %}">
+</head>
+<body>
+  <main class="panel">
+    <p class="eyebrow">Web 管理端</p>
+    <h1>服务状态</h1>
+    <dl>
+      <div><dt>服务版本</dt><dd>{{ service_version }}</dd></div>
+      <div><dt>环境</dt><dd>{{ app_env }}</dd></div>
+      <div><dt>模型后端</dt><dd>{{ model_backend }}</dd></div>
+    </dl>
+    <p class="note">M0 只打开管理入口。成员、设备和审计从 M1 开始。此页不展示案卷正文。</p>
+    <form method="post" action="{% url 'manage-logout' %}">
+      {% csrf_token %}
+      <button type="submit">退出</button>
+    </form>
+  </main>
+</body>
+</html>

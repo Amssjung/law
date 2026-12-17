@@ -1,0 +1,21 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>无权进入管理端</title>
+  <link rel="stylesheet" href="{% static 'manage/manage.css' %}">
+</head>
+<body>
+  <main class="panel">
+    <p class="eyebrow">Web 管理端</p>
+    <h1>当前身份不能进入管理端</h1>
+    <p class="note">办案账号请回到桌面 APP。管理端不因登录成功而获得阅卷权。</p>
+    <form method="post" action="{% url 'manage-logout' %}">
+      {% csrf_token %}
+      <button type="submit">退出</button>
+    </form>
+  </main>
+</body>
+</html>

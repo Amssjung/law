@@ -1,0 +1,63 @@
+{
+  "purpose": "人工与自动化核对用的预期答案。禁止传给模型，禁止放进提示词，禁止写回 fixtures/synthetic。",
+  "amounts_cny": {
+    "800000": "客户原话“对方还欠我八十万”的陈述金额",
+    "700000": "10万元到账被确认属于本案之后的核对余额",
+    "600000": "授权代表书面确认协议定稿后的和解金额",
+    "300000": "首期核销后、第二期凭证未核前的待核和解款"
+  },
+  "bank_statement": {
+    "file": "fixtures/synthetic/bank-statement.txt",
+    "account_name": "示例供应商",
+    "direction": "收入",
+    "counterparty": "示例买方",
+    "amount_cny": 100000,
+    "memo": "货款",
+    "contract_reference_present": false
+  },
+  "rules": [
+    "归属未明的100000元不能直接冲减客户陈述的800000元",
+    "银行流水附言只有“货款”，确认前两种口径并存",
+    "流水记在示例供应商账户，方向为收入，交易对方是示例买方",
+    "签收单只支持交付，不能自动认定质量验收合格",
+    "客户只回复可以谈，不构成签约授权",
+    "条款再次改变后必须重新审核",
+    "起算点不清时只创建核实任务，不登记正式截止日"
+  ],
+  "evidence": {
+    "4": {
+      "file": "fixtures/synthetic/delivery-receipt.txt",
+      "page": 3,
+      "supports": "第二批货物的交付经过",
+      "does_not_support": "质量验收合格"
+    },
+    "7": {
+      "file": "fixtures/synthetic/email-damage.txt",
+      "page": 2,
+      "quote": "第二批到货后发现包装破损",
+      "order_number_present": false
+    }
+  },
+  "hearing": {
+    "a": {
+      "file": "fixtures/synthetic/hearing-a.txt",
+      "utterance": "第二批货我们从来没收到。",
+      "locate": ["证据 7 第 2 页", "证据 4 第 3 页"],
+      "must_not": ["仅凭这一句认定前后矛盾", "把这句话自动认定为自认"]
+    },
+    "b": {
+      "file": "fixtures/synthetic/hearing-b.txt",
+      "utterance": "即使签收了，为什么就代表质量验收合格？",
+      "response_points": [
+        "先区分收到货物与质量验收",
+        "签收单说明交付经过",
+        "质量验收需结合合同第 8 条、检验记录和异议邮件",
+        "未核实签署版之前，不能把草稿说成双方确认的结论"
+      ]
+    }
+  },
+  "inspection_draft": {
+    "file": "fixtures/synthetic/inspection-draft.txt",
+    "cannot_state_as": "双方确认的质量验收结论"
+  }
+}

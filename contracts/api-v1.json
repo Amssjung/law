@@ -1,0 +1,13 @@
+{
+  "api_version": "v1",
+  "service_version": "0.1.0",
+  "min_client_version": "0.1.0",
+  "endpoints": [
+    {"method": "GET", "path": "/health/", "auth": "none"},
+    {"method": "GET", "path": "/api/v1/version/", "auth": "none"},
+    {"method": "GET", "path": "/api/v1/compatibility/", "auth": "none", "query": ["client_version"]},
+    {"method": "GET", "path": "/manage/login/", "auth": "none"},
+    {"method": "GET", "path": "/manage/", "auth": "律所管理员"},
+    {"method": "WEBSOCKET", "path": "/ws/v1/session/", "auth": "session", "anonymous": "close-4401"}
+  ]
+}
