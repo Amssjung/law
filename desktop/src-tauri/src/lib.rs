@@ -74,6 +74,11 @@ fn is_port(value: &str) -> bool {
         .is_ok_and(|port| (1..=65535).contains(&port))
 }
 
+mod import_gate;
+
+use import_gate::{ImportFile, ImportGate};
+use tauri::{Manager, State};
+
 fn rejection_message(raw: &str) -> String {
     if !cfg!(debug_assertions) && raw.trim().trim_end_matches('/').starts_with("http://") {
         "正式版本只接受 https 服务地址".into()
@@ -94,10 +99,35 @@ fn allow_service_url(url: String) -> Result<String, String> {
     }
 }
 
+#[tauri::command]
+fn pick_import_file(gate: State<ImportGate>) -> Result<ImportFile, String> {
+    let path = rfd::FileDialog::new()
+        .set_title("选择 PDF 或纯文本")
+        .add_filter("PDF 或纯文本", &["pdf", "txt"])
+        .pick_file()
+        .ok_or_else(|| "没有选择文件".to_string())?;
+    gate.authorize(&path)?;
+    gate.read(&path)
+}
+
+#[tauri::command]
+fn read_dropped_file(gate: State<ImportGate>, path: String) -> Result<ImportFile, String> {
+    gate.read(std::path::Path::new(&path))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![allow_service_url])
+        .manage(ImportGate::default())
+        .on_webview_event(|webview, event| {
+            if let tauri::WebviewEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                let gate = webview.state::<ImportGate>();
+                for path in paths {
+                    let _ = gate.authorize(path);
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![allow_service_url, pick_import_file, read_dropped_file])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

@@ -84,6 +84,142 @@ export function filingResultMessage(ok: boolean, detail: string): { notice: stri
   return { notice: "", error: detail };
 }
 
+export type StagedImport = {
+  name: string;
+  bytes: Uint8Array;
+  requestId: string;
+};
+
+export function importBlockReason(status: string, confirmed: boolean, staged: boolean): string {
+  if (status !== "filed") {
+    return "未立案不能导入材料";
+  }
+  if (!staged) {
+    return "请选择要导入的文件";
+  }
+  if (!confirmed) {
+    return "请确认目标案件后再导入";
+  }
+  return "";
+}
+
+export type MaterialDraft = {
+  matterId: number;
+  confirmed: boolean;
+  fileName: string;
+  requestId: string;
+};
+
+export function materialDraftFor(matterId: number): MaterialDraft {
+  return { matterId, confirmed: false, fileName: "", requestId: "" };
+}
+
+export function switchedMaterialDraft(current: MaterialDraft, matterId: number): MaterialDraft {
+  return current.matterId === matterId ? current : materialDraftFor(matterId);
+}
+
+export function lostReceiptMessage() {
+  return "没有收到回执，请用同一请求重新导入。";
+}
+
+export function originalRequestHeaders(token: string, clientVersion: string): Record<string, string> {
+  return {
+    Authorization: `Bearer ${token}`,
+    "X-Client-Version": clientVersion,
+  };
+}
+
+export function reuseRequestId(current: StagedImport | null, name: string, bytes: Uint8Array, createId: () => string): string {
+  if (current && current.name === name && current.bytes.length === bytes.length && sameBytes(current.bytes, bytes)) {
+    return current.requestId;
+  }
+  return createId();
+}
+
+function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function bytesFromBase64(value: string): Uint8Array {
+  const binary = atob(value);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  return bytes;
+}
+
+export function textPreview(bytes: Uint8Array, name: string): string {
+  if (!name.toLowerCase().endsWith(".txt")) {
+    return "";
+  }
+  return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+}
+
+const EVIDENCE_SCOPE_LABEL: Record<string, string> = {
+  delivery: "交付",
+  quality: "质量",
+  payment: "付款",
+  other: "其他",
+};
+
+export function evidenceStanceLabel(link: {
+  status: string;
+  supports: boolean;
+  support_scope: string;
+  limitation?: string;
+}): string {
+  const stance = link.supports ? "支持" : "不支持";
+  const scope = EVIDENCE_SCOPE_LABEL[link.support_scope] ?? link.support_scope;
+  const judgment = link.status === "proposed" ? `待核 · 拟${stance} · ${scope}` : `${stance} · ${scope}`;
+  return link.limitation ? `${judgment} · ${link.limitation}` : judgment;
+}
+
+export function evidenceRevisionRequest(draft: {
+  recordVersion: number;
+  materialId: string;
+  page: string;
+  supports: boolean;
+  scope: string;
+  limitation: string;
+}) {
+  return {
+    record_version: draft.recordVersion,
+    source_material_id: Number(draft.materialId),
+    source_page: Number(draft.page),
+    supports: draft.supports,
+    support_scope: draft.scope,
+    limitation: draft.limitation.trim(),
+  };
+}
+
+export function canSaveEvidenceEdit(draft: { conflict?: boolean }): boolean {
+  return draft.conflict !== true;
+}
+
+export function evidenceEditDraft(link: {
+  material_id: number;
+  page_number: number;
+  supports: boolean;
+  support_scope: string;
+  limitation: string;
+  record_version: number;
+}) {
+  return {
+    materialId: String(link.material_id),
+    page: String(link.page_number),
+    supports: link.supports,
+    scope: link.support_scope,
+    limitation: link.limitation,
+    recordVersion: link.record_version,
+  };
+}
+
 export function deviceKey(storage: Pick<Storage, "getItem" | "setItem">): string {
   const existing = storage.getItem(DEVICE_KEY_STORAGE);
   if (existing && existing.trim()) {

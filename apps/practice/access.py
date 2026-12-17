@@ -13,9 +13,11 @@ from apps.practice.models import (
     AuthorizationScope,
     CaseMember,
     ConflictHit,
+    Deadline,
     MaterialRecord,
     PotentialMatter,
     ReviewEvent,
+    WorkTask,
 )
 
 HIDDEN = "没有可查看的记录"
@@ -93,10 +95,13 @@ def can_read_material(user, material: MaterialRecord) -> bool:
     return can_view_matter(user, material.matter)
 
 
-def read_material_for_worker(material: MaterialRecord) -> None:
-    """Background work has no grant in M1, including held, unassigned, and revoked records."""
-    del material
-    return None
+def read_material_for_worker(material: MaterialRecord):
+    """Only a held original on a filed matter can be parsed. Revoked and unassigned stay closed."""
+    if material is None or material.state != MaterialRecord.HELD or material.matter_id is None:
+        return None
+    if material.matter.status != PotentialMatter.FILED or not material.storage_name:
+        return None
+    return material
 
 
 def matter_for_member(user, matter_id: int) -> PotentialMatter | None:
@@ -553,17 +558,53 @@ def _pending_reviews(user):
     )
 
 
+def deadline_reminders(matters, today=None) -> list[dict]:
+    """A finished verification task does not retire the confirmed due date."""
+    today = today or timezone.localdate()
+    horizon = today + datetime.timedelta(days=7)
+    matter_ids = [matter.id for matter in matters]
+    reminders = []
+    rows = Deadline.objects.filter(
+        matter_id__in=matter_ids,
+        verification_status=Deadline.VERIFIED,
+        official_due_date__isnull=False,
+        official_due_date__lte=horizon,
+    ).order_by("official_due_date", "id")
+    for deadline in rows:
+        due = deadline.official_due_date
+        if due < today:
+            kind, label = "deadline_overdue", "已逾期"
+        elif due == today:
+            kind, label = "deadline_due_today", "今日到期"
+        else:
+            kind, label = "deadline_due_soon", "临期"
+        reminders.append(
+            {
+                "id": deadline.id,
+                "title": f"{label}：{due.isoformat()} {deadline.trigger_event}"[:200],
+                "kind": kind,
+                "matter_id": deadline.matter_id,
+                "official_due_date": due.isoformat(),
+            }
+        )
+    return reminders
+
+
 def workbench(user) -> dict:
     today = timezone.localdate()
     horizon = today + datetime.timedelta(days=7)
     matters = list(visible_matters(user))
-    due_soon = [matter for matter in matters if matter.urgent_date <= horizon and matter.status in OPEN_STATUSES]
-    pending_check = [matter for matter in matters if matter.status == PotentialMatter.CONFLICT_PENDING]
+    due_soon = [_work_item(matter, "due_soon") for matter in matters if matter.urgent_date <= horizon and matter.status in OPEN_STATUSES]
+    due_soon.extend(deadline_reminders(matters, today))
+    pending_check = [_work_item(matter, "pending_check") for matter in matters if matter.status == PotentialMatter.CONFLICT_PENDING]
+    matter_ids = [matter.id for matter in matters]
+    for task in WorkTask.objects.filter(matter_id__in=matter_ids, status=WorkTask.OPEN, kind=WorkTask.VERIFY).order_by("id"):
+        pending_check.append({"id": task.id, "title": task.title, "kind": "verify", "matter_id": task.matter_id})
     unclaimed = [matter for matter in matters if matter.assignee_id is None and matter.status in OPEN_STATUSES]
     reviews = list(_pending_reviews(user))
     return {
-        "due_soon": [_work_item(matter, "due_soon") for matter in due_soon],
-        "pending_check": [_work_item(matter, "pending_check") for matter in pending_check],
+        "due_soon": due_soon,
+        "pending_check": pending_check,
         "pending_review": [
             {"id": review.id, "title": review.summary, "kind": "pending_review", "matter_id": review.matter_id}
             for review in reviews
@@ -591,8 +632,11 @@ def search_matters(user, query: str) -> dict:
 
 
 def task_list(user) -> dict:
-    return {
-        "tasks": [
-            {"id": matter.id, "title": matter.client_party, "kind": "matter"} for matter in visible_matters(user)
-        ]
-    }
+    matters = list(visible_matters(user))
+    tasks = [{"id": matter.id, "title": matter.client_party, "kind": "matter"} for matter in matters]
+    from apps.practice.models import WorkTask
+
+    for task in WorkTask.objects.filter(matter__in=matters, status=WorkTask.OPEN).order_by("id"):
+        tasks.append({"id": task.id, "title": task.title, "kind": task.kind, "matter_id": task.matter_id})
+    tasks.extend(deadline_reminders(matters))
+    return {"tasks": tasks}

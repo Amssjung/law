@@ -7,8 +7,20 @@ import {
   filingResultMessage,
   reassignButtonLabel,
   withdrawButtonLabel,
+  bytesFromBase64,
+  importBlockReason,
   intakeBody,
   lockedDesk,
+  lostReceiptMessage,
+  materialDraftFor,
+  originalRequestHeaders,
+  reuseRequestId,
+  switchedMaterialDraft,
+  textPreview,
+  canSaveEvidenceEdit,
+  evidenceEditDraft,
+  evidenceRevisionRequest,
+  evidenceStanceLabel,
   pendingFiling,
   reviewDecisionLabel,
   reviewStatusLabel,
@@ -74,5 +86,78 @@ describe("desk session", () => {
     expect(filingResultMessage(true, "已提交立案申请")).toEqual({ notice: "已提交立案申请", error: "" });
     expect(filingResultMessage(false, "请指定承办律师").error).toBe("请指定承办律师");
     expect(DESK_RELOAD_PATHS).toEqual(["/api/v1/workbench/", "/api/v1/matters/", "/api/v1/reviews/"]);
+  });
+
+  it("clears the staged file and confirmation when the case changes", () => {
+    const current = { matterId: 4, confirmed: true, fileName: "old.txt", requestId: "request-old" };
+    expect(switchedMaterialDraft(current, 4)).toEqual(current);
+    expect(switchedMaterialDraft(current, 9)).toEqual(materialDraftFor(9));
+    expect(lostReceiptMessage()).toContain("同一请求");
+    expect(originalRequestHeaders("token-1", "0.1.0")).toEqual({
+      Authorization: "Bearer token-1",
+      "X-Client-Version": "0.1.0",
+    });
+  });
+
+  it("keeps the same request id when the same file is retried", () => {
+    const bytes = new Uint8Array([1, 2, 3]);
+    const first = reuseRequestId(null, "receipt.txt", bytes, () => "request-1");
+    const staged = { name: "receipt.txt", bytes, requestId: first };
+    expect(reuseRequestId(staged, "receipt.txt", bytes, () => "request-2")).toBe("request-1");
+    expect(reuseRequestId(staged, "other.txt", bytes, () => "request-2")).toBe("request-2");
+    expect(importBlockReason("cleared", true, true)).toBe("未立案不能导入材料");
+    expect(importBlockReason("filed", false, true)).toBe("请确认目标案件后再导入");
+    expect(importBlockReason("filed", true, true)).toBe("");
+    expect(bytesFromBase64("aGk=")).toEqual(new Uint8Array([104, 105]));
+    expect(textPreview(new Uint8Array([228, 189, 160]), "note.txt")).toBe("你");
+    expect(textPreview(new Uint8Array([1]), "scan.pdf")).toBe("");
+  });
+
+  it("loads an evidence link into the editor and keeps its judgment visible", () => {
+    const link = {
+      material_id: 4,
+      page_number: 1,
+      supports: false,
+      support_scope: "quality",
+      limitation: "仅证明交付",
+      record_version: 2,
+      status: "proposed",
+    };
+    expect(evidenceEditDraft(link)).toEqual({
+      materialId: "4",
+      page: "1",
+      supports: false,
+      scope: "quality",
+      limitation: "仅证明交付",
+      recordVersion: 2,
+    });
+    expect(evidenceStanceLabel(link)).toBe("待核 · 拟不支持 · 质量 · 仅证明交付");
+    expect(evidenceStanceLabel({ ...link, status: "recorded" })).toBe("不支持 · 质量 · 仅证明交付");
+  });
+
+  it("keeps the evidence version from the start of editing", () => {
+    const started = evidenceEditDraft({
+      material_id: 4,
+      page_number: 1,
+      supports: true,
+      support_scope: "delivery",
+      limitation: "",
+      record_version: 1,
+    });
+    const request = evidenceRevisionRequest({ ...started, page: "2" });
+    expect(request.record_version).toBe(1);
+    expect(request.supports).toBe(true);
+    expect(request.source_page).toBe(2);
+    expect(canSaveEvidenceEdit({ conflict: true })).toBe(false);
+    const reloaded = evidenceEditDraft({
+      material_id: 4,
+      page_number: 1,
+      supports: false,
+      support_scope: "quality",
+      limitation: "不支持质量验收",
+      record_version: 3,
+    });
+    expect(evidenceRevisionRequest(reloaded).record_version).toBe(3);
+    expect(canSaveEvidenceEdit({ conflict: false })).toBe(true);
   });
 });

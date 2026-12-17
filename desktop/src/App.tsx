@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useState } from "react";
 import { apiRequest, detailOf } from "@/api";
+import { MaterialsPanel } from "@/materials";
 import {
   DESK_RELOAD_PATHS,
   deviceKey,
@@ -589,6 +590,15 @@ export default function App() {
                             ) : null}
                           </div>
                         </>
+                      ) : null}
+                      {selected.status === "filed" ? (
+                        <MaterialsPanel
+                          key={selected.id}
+                          base={base}
+                          token={token}
+                          matterId={selected.id}
+                          clientParty={selected.client_party}
+                        />
                       ) : null}
                     </>
                   )}

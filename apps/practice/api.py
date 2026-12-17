@@ -1,4 +1,6 @@
+from django.http import HttpResponse
 from rest_framework.exceptions import APIException
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -22,6 +24,27 @@ from apps.practice.access import (
     visible_reviews,
     withdraw_filing,
     workbench,
+)
+from apps.practice.materials import (
+    confirm_evidence,
+    confirm_fact,
+    create_deadline,
+    create_fact,
+    create_issue,
+    import_material,
+    link_evidence,
+    list_deadlines,
+    list_facts,
+    list_issues,
+    list_materials,
+    material_detail,
+    read_stored_bytes,
+    unlink_evidence,
+    update_deadline,
+    update_evidence,
+    update_fact,
+    verify_deadline,
+    withdraw_deadline,
 )
 from apps.practice.models import MaterialRecord
 from config.version import MIN_CLIENT_VERSION, version_at_least
@@ -156,12 +179,113 @@ class TaskListView(ClientAPIView):
         return Response(task_list(request.user))
 
 
+class MaterialImportView(ClientAPIView):
+    parser_classes = [MultiPartParser, FormParser]
+
+    def get(self, request, matter_id: int):
+        return finish(*list_materials(request.user, matter_id))
+
+    def post(self, request, matter_id: int):
+        request_id = request.data.get("request_id") if isinstance(request.data.get("request_id"), str) else ""
+        return finish(
+            *import_material(
+                request.user,
+                matter_id,
+                request.FILES.get("file"),
+                request_id,
+                _optional_id(request.data.get("supersedes_id")),
+            )
+        )
+
+
 class MaterialView(ClientAPIView):
     def get(self, request, material_id: int):
         material = MaterialRecord.objects.filter(pk=material_id).first()
         if material is None or not can_read_material(request.user, material):
             return Response({"detail": HIDDEN}, status=404)
-        return Response({"id": material.id, "marker": material.marker})
+        return Response(material_detail(request.user, material))
+
+
+class FactListView(ClientAPIView):
+    def get(self, request, matter_id: int):
+        return finish(*list_facts(request.user, matter_id))
+
+    def post(self, request, matter_id: int):
+        return finish(*create_fact(request.user, matter_id, _json_object(request)))
+
+
+class FactUpdateView(ClientAPIView):
+    def post(self, request, fact_id: int):
+        return finish(*update_fact(request.user, fact_id, _json_object(request)))
+
+
+class FactConfirmView(ClientAPIView):
+    def post(self, request, fact_id: int):
+        return finish(*confirm_fact(request.user, fact_id, _json_object(request)))
+
+
+class MaterialOriginalView(ClientAPIView):
+    def get(self, request, material_id: int):
+        material = MaterialRecord.objects.filter(pk=material_id).first()
+        if material is None or not can_read_material(request.user, material):
+            return Response({"detail": HIDDEN}, status=404)
+        data = read_stored_bytes(material)
+        if data is None:
+            return Response({"detail": HIDDEN}, status=404)
+        response = HttpResponse(data, content_type=material.content_type or "application/octet-stream")
+        response["Content-Disposition"] = "inline"
+        return response
+
+
+class IssueListView(ClientAPIView):
+    def get(self, request, matter_id: int):
+        return finish(*list_issues(request.user, matter_id))
+
+    def post(self, request, matter_id: int):
+        return finish(*create_issue(request.user, matter_id, _json_object(request)))
+
+
+class EvidenceLinkView(ClientAPIView):
+    def post(self, request, issue_id: int):
+        return finish(*link_evidence(request.user, issue_id, _json_object(request)))
+
+
+class EvidenceUpdateView(ClientAPIView):
+    def post(self, request, link_id: int):
+        return finish(*update_evidence(request.user, link_id, _json_object(request)))
+
+
+class EvidenceConfirmView(ClientAPIView):
+    def post(self, request, link_id: int):
+        return finish(*confirm_evidence(request.user, link_id, _json_object(request)))
+
+
+class EvidenceUnlinkView(ClientAPIView):
+    def post(self, request, link_id: int):
+        return finish(*unlink_evidence(request.user, link_id, _json_object(request)))
+
+
+class DeadlineView(ClientAPIView):
+    def get(self, request, matter_id: int):
+        return finish(*list_deadlines(request.user, matter_id))
+
+    def post(self, request, matter_id: int):
+        return finish(*create_deadline(request.user, matter_id, _json_object(request)))
+
+
+class DeadlineVerifyView(ClientAPIView):
+    def post(self, request, deadline_id: int):
+        return finish(*verify_deadline(request.user, deadline_id, _json_object(request)))
+
+
+class DeadlineUpdateView(ClientAPIView):
+    def post(self, request, deadline_id: int):
+        return finish(*update_deadline(request.user, deadline_id, _json_object(request)))
+
+
+class DeadlineWithdrawView(ClientAPIView):
+    def post(self, request, deadline_id: int):
+        return finish(*withdraw_deadline(request.user, deadline_id, _json_object(request)))
 
 
 def _text(value) -> str:

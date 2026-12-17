@@ -1,5 +1,6 @@
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 from apps.accounts.models import LawFirm, Team
 
@@ -166,6 +167,9 @@ class MaterialRecord(models.Model):
     UNASSIGNED = "unassigned"
     HELD = "held"
     REVOKED = "revoked"
+    PARSE_PENDING = "pending"
+    PARSE_PARSED = "parsed"
+    PARSE_NEEDS_CHECK = "needs_check"
 
     firm = models.ForeignKey(LawFirm, on_delete=models.PROTECT, related_name="materials")
     matter = models.ForeignKey(
@@ -176,7 +180,241 @@ class MaterialRecord(models.Model):
         related_name="materials",
     )
     state = models.CharField(max_length=32, default=UNASSIGNED)
-    marker = models.CharField(max_length=200)
+    marker = models.CharField(max_length=200, blank=True, default="")
+    original_name = models.CharField(max_length=200, blank=True, default="")
+    content_type = models.CharField(max_length=80, blank=True, default="")
+    sha256 = models.CharField(max_length=64, blank=True, default="")
+    byte_size = models.PositiveIntegerField(default=0)
+    storage_name = models.CharField(max_length=200, blank=True, default="")
+    request_id = models.CharField(max_length=80, blank=True, default="")
+    version_number = models.PositiveIntegerField(default=1)
+    previous = models.ForeignKey(
+        "self",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="later_versions",
+    )
+    parse_status = models.CharField(max_length=32, blank=True, default="")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="imported_materials",
+    )
+    created_at = models.DateTimeField(default=timezone.now)
 
     class Meta:
         ordering = ["id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["firm", "request_id"],
+                condition=~models.Q(request_id=""),
+                name="unique_material_request",
+            ),
+        ]
+
+
+class MaterialPage(models.Model):
+    EXTRACTED = "extracted"
+    NEEDS_CHECK = "needs_check"
+
+    material = models.ForeignKey(MaterialRecord, on_delete=models.CASCADE, related_name="pages")
+    page_number = models.PositiveIntegerField()
+    text = models.TextField(blank=True, default="")
+    status = models.CharField(max_length=32, default=EXTRACTED)
+
+    class Meta:
+        ordering = ["page_number", "id"]
+        constraints = [
+            models.UniqueConstraint(fields=["material", "page_number"], name="unique_material_page"),
+        ]
+
+
+class FactStatement(models.Model):
+    CLIENT_CLAIM = "client_claim"
+    OBSERVED = "observed"
+    OPEN = "open"
+    CONFIRMED = "confirmed"
+    PROPOSED = "proposed"
+    UNVERIFIED = "unverified"
+
+    matter = models.ForeignKey(PotentialMatter, on_delete=models.CASCADE, related_name="facts")
+    body = models.TextField()
+    amount = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
+    currency = models.CharField(max_length=8, blank=True, default="CNY")
+    kind = models.CharField(max_length=32)
+    status = models.CharField(max_length=32, default=OPEN)
+    attribution = models.CharField(max_length=32, blank=True, default=UNVERIFIED)
+    source_material = models.ForeignKey(
+        MaterialRecord,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="facts",
+    )
+    source_page = models.PositiveIntegerField(null=True, blank=True)
+    occurred_on = models.DateField(null=True, blank=True)
+    sequence = models.PositiveIntegerField(default=0)
+    record_version = models.PositiveIntegerField(default=1)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="recorded_facts",
+    )
+
+    class Meta:
+        ordering = ["occurred_on", "sequence", "id"]
+
+
+class FactConfirmation(models.Model):
+    fact = models.ForeignKey(FactStatement, on_delete=models.CASCADE, related_name="confirmations")
+    body = models.TextField()
+    amount = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
+    currency = models.CharField(max_length=8, blank=True, default="CNY")
+    record_version = models.PositiveIntegerField()
+    confirmed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="fact_confirmations",
+    )
+    confirmed_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["id"]
+        constraints = [
+            models.UniqueConstraint(fields=["fact", "record_version"], name="unique_fact_confirmation"),
+        ]
+
+
+class Issue(models.Model):
+    matter = models.ForeignKey(PotentialMatter, on_delete=models.CASCADE, related_name="issues")
+    title = models.CharField(max_length=200)
+    record_version = models.PositiveIntegerField(default=1)
+
+    class Meta:
+        ordering = ["id"]
+        constraints = [
+            models.UniqueConstraint(fields=["matter", "title"], name="unique_issue_title"),
+        ]
+
+
+class EvidenceLink(models.Model):
+    RECORDED = "recorded"
+    PROPOSED = "proposed"
+    DELIVERY = "delivery"
+    QUALITY = "quality"
+    PAYMENT = "payment"
+
+    issue = models.ForeignKey(Issue, on_delete=models.CASCADE, related_name="evidence_links")
+    material = models.ForeignKey(MaterialRecord, on_delete=models.PROTECT, related_name="evidence_links")
+    page_number = models.PositiveIntegerField()
+    supports = models.BooleanField(default=False)
+    support_scope = models.CharField(max_length=32)
+    limitation = models.TextField(blank=True, default="")
+    status = models.CharField(max_length=32, default=RECORDED)
+    record_version = models.PositiveIntegerField(default=1)
+
+    class Meta:
+        ordering = ["id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["issue", "material", "page_number", "support_scope"],
+                name="unique_issue_evidence",
+            ),
+        ]
+
+
+class Deadline(models.Model):
+    UNVERIFIED = "unverified"
+    VERIFIED = "verified"
+    WITHDRAWN = "withdrawn"
+
+    matter = models.ForeignKey(PotentialMatter, on_delete=models.CASCADE, related_name="deadlines")
+    source_material = models.ForeignKey(
+        MaterialRecord,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="deadlines",
+    )
+    source_page = models.PositiveIntegerField(null=True, blank=True)
+    trigger_event = models.CharField(max_length=200)
+    original_timezone = models.CharField(max_length=64, default="Asia/Shanghai")
+    official_due_date = models.DateField(null=True, blank=True)
+    verification_status = models.CharField(max_length=32, default=UNVERIFIED)
+    record_version = models.PositiveIntegerField(default=1)
+
+    class Meta:
+        ordering = ["id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["matter", "source_material", "source_page", "trigger_event"],
+                name="unique_deadline_source",
+            ),
+        ]
+
+
+class DeadlineHandling(models.Model):
+    CORRECTED = "corrected"
+    WITHDRAWN = "withdrawn"
+
+    deadline = models.ForeignKey(Deadline, on_delete=models.CASCADE, related_name="handlings")
+    action = models.CharField(max_length=32)
+    summary = models.CharField(max_length=200)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["id"]
+
+
+class WorkTask(models.Model):
+    VERIFY = "verify"
+    OPEN = "open"
+    DONE = "done"
+
+    matter = models.ForeignKey(PotentialMatter, on_delete=models.CASCADE, related_name="work_tasks")
+    title = models.CharField(max_length=200)
+    kind = models.CharField(max_length=32, default=VERIFY)
+    status = models.CharField(max_length=32, default=OPEN)
+    deadline = models.ForeignKey(
+        Deadline,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="tasks",
+    )
+    record_version = models.PositiveIntegerField(default=1)
+
+    class Meta:
+        ordering = ["id"]
+
+
+class ParseJob(models.Model):
+    PENDING = "pending"
+    RUNNING = "running"
+    DONE = "done"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+    material = models.ForeignKey(MaterialRecord, on_delete=models.CASCADE, related_name="parse_jobs")
+    task_type = models.CharField(max_length=40, default="parse_pages")
+    parser_version = models.CharField(max_length=40)
+    status = models.CharField(max_length=32, default=PENDING)
+    attempts = models.PositiveIntegerField(default=0)
+    claimed_at = models.DateTimeField(null=True, blank=True)
+    claimed_by = models.CharField(max_length=80, blank=True, default="")
+    last_error = models.CharField(max_length=200, blank=True, default="")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["material", "task_type", "parser_version"],
+                name="unique_parse_job",
+            ),
+        ]
