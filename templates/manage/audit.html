@@ -1,0 +1,36 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>审计</title>
+  <link rel="stylesheet" href="{% static 'manage/manage.css' %}">
+</head>
+<body>
+  <main class="panel wide">
+    <p class="eyebrow">Web 管理端</p>
+    <h1>审计</h1>
+    {% include "manage/nav.html" %}
+    <p class="note">这里只记录管理操作和审核决定，不显示案卷正文。</p>
+    <table>
+      <thead>
+        <tr><th>时间</th><th>操作人</th><th>动作</th><th>摘要</th><th>对象</th></tr>
+      </thead>
+      <tbody>
+        {% for event in events %}
+          <tr>
+            <td>{{ event.created_at|date:"Y-m-d H:i" }}</td>
+            <td>{{ event.actor.display_name|default:event.actor.username }}</td>
+            <td>{{ event.action }}</td>
+            <td>{{ event.summary }}</td>
+            <td>{% if event.target_type %}{{ event.target_type }} {{ event.target_id }}{% endif %}</td>
+          </tr>
+        {% empty %}
+          <tr><td colspan="5">暂无记录</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </main>
+</body>
+</html>

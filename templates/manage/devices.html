@@ -1,0 +1,60 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>设备</title>
+  <link rel="stylesheet" href="{% static 'manage/manage.css' %}">
+</head>
+<body>
+  <main class="panel wide">
+    <p class="eyebrow">Web 管理端</p>
+    <h1>设备</h1>
+    {% include "manage/nav.html" %}
+    <form method="post" action="{% url 'manage-device-register' %}">
+      {% csrf_token %}
+      <label for="user_id">使用人</label>
+      <select id="user_id" name="user_id">
+        {% for member in users %}
+          <option value="{{ member.id }}">{{ member.display_name|default:member.username }}</option>
+        {% endfor %}
+      </select>
+      <label for="label">设备名称</label>
+      <input id="label" name="label" maxlength="100" required>
+      <label for="device_key">设备标识</label>
+      <input id="device_key" name="device_key" maxlength="80" autocapitalize="off" spellcheck="false" required>
+      <button type="submit">登记设备</button>
+    </form>
+    <table>
+      <thead>
+        <tr><th>名称</th><th>使用人</th><th>标识</th><th>状态</th><th></th></tr>
+      </thead>
+      <tbody>
+        {% for device in devices %}
+          <tr>
+            <td>{{ device.label }}</td>
+            <td>{{ device.user.display_name|default:device.user.username }}</td>
+            <td>{{ device.device_key }}</td>
+            <td>{% if device.enabled %}启用{% else %}已停用{% endif %}</td>
+            <td>
+              <form method="post" action="{% url 'manage-device-toggle' device.id %}">
+                {% csrf_token %}
+                {% if device.enabled %}
+                  <input type="hidden" name="action" value="disable">
+                  <button type="submit">停用</button>
+                {% else %}
+                  <input type="hidden" name="action" value="enable">
+                  <button type="submit">启用</button>
+                {% endif %}
+              </form>
+            </td>
+          </tr>
+        {% empty %}
+          <tr><td colspan="5">还没有登记设备</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </main>
+</body>
+</html>

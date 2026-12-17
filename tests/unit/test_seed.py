@@ -6,7 +6,7 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import TestCase
 
-from apps.accounts.models import LawFirm, User
+from apps.accounts.models import LawFirm, Team, TeamMembership, User
 
 
 class SeedDemoTests(TestCase):
@@ -15,10 +15,16 @@ class SeedDemoTests(TestCase):
         firms = LawFirm.objects.count()
         users = User.objects.count()
         groups = Group.objects.count()
+        teams = Team.objects.count()
+        memberships = TeamMembership.objects.count()
         call_command("seed_demo")
         self.assertEqual(LawFirm.objects.count(), firms)
         self.assertEqual(User.objects.count(), users)
         self.assertEqual(Group.objects.count(), groups)
+        self.assertEqual(Team.objects.count(), teams)
+        self.assertEqual(TeamMembership.objects.count(), memberships)
+        self.assertGreaterEqual(teams, 3)
+        self.assertFalse(TeamMembership.objects.filter(user__username="demo-admin").exists())
         self.assertGreaterEqual(firms, 2)
         self.assertGreaterEqual(users, 6)
         admin = User.objects.get(username="demo-admin")

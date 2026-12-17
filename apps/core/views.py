@@ -3,7 +3,8 @@ from django.contrib.auth.decorators import login_required
 from django.db import connection
 from django.http import JsonResponse
 from django.shortcuts import render
-from rest_framework.decorators import api_view
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 from config.version import (
@@ -50,6 +51,7 @@ def health(request):
 
 
 @api_view(["GET"])
+@permission_classes([AllowAny])
 def version_info(request):
     response = Response(
         {
@@ -63,6 +65,7 @@ def version_info(request):
 
 
 @api_view(["GET"])
+@permission_classes([AllowAny])
 def compatibility(request):
     client_version = request.query_params.get("client_version", "")
     compatible = version_at_least(client_version, MIN_CLIENT_VERSION)

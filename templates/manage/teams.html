@@ -1,0 +1,53 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>团队</title>
+  <link rel="stylesheet" href="{% static 'manage/manage.css' %}">
+</head>
+<body>
+  <main class="panel wide">
+    <p class="eyebrow">Web 管理端</p>
+    <h1>团队</h1>
+    {% include "manage/nav.html" %}
+    <form method="post" action="{% url 'manage-team-member' %}">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="add">
+      <label for="team_id">团队</label>
+      <select id="team_id" name="team_id">
+        {% for team in teams %}
+          <option value="{{ team.id }}">{{ team.name }}</option>
+        {% endfor %}
+      </select>
+      <label for="user_id">成员</label>
+      <select id="user_id" name="user_id">
+        {% for member in users %}
+          <option value="{{ member.id }}">{{ member.display_name|default:member.username }}</option>
+        {% endfor %}
+      </select>
+      <button type="submit">加入团队</button>
+    </form>
+    {% for team in teams %}
+      <h2>{{ team.name }}</h2>
+      <ul>
+        {% for membership in team.memberships.all %}
+          <li>
+            {{ membership.user.display_name|default:membership.user.username }}
+            <form class="inline" method="post" action="{% url 'manage-team-member' %}">
+              {% csrf_token %}
+              <input type="hidden" name="action" value="remove">
+              <input type="hidden" name="team_id" value="{{ team.id }}">
+              <input type="hidden" name="user_id" value="{{ membership.user.id }}">
+              <button class="secondary" type="submit">移出</button>
+            </form>
+          </li>
+        {% empty %}
+          <li>暂无成员</li>
+        {% endfor %}
+      </ul>
+    {% endfor %}
+  </main>
+</body>
+</html>

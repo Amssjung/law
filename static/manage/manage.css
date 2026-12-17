@@ -95,3 +95,61 @@ dt {
 dd {
   margin: 0;
 }
+
+.wide {
+  width: min(52rem, calc(100% - 2rem));
+}
+
+.nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.8rem;
+  margin: 0.4rem 0 0.8rem;
+}
+
+h2 {
+  margin: 1.2rem 0 0.4rem;
+  font-size: 1.05rem;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 1rem;
+}
+
+th,
+td {
+  text-align: left;
+  padding: 0.4rem;
+  border-bottom: 1px solid #eee4d4;
+  vertical-align: top;
+}
+
+select {
+  font: inherit;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid #cfc4b2;
+  border-radius: 8px;
+  background: white;
+}
+
+.inline {
+  display: inline;
+}
+
+.inline button,
+td form button {
+  margin-top: 0;
+}
+
+button.secondary {
+  background: transparent;
+  color: #2d3a32;
+  border: 1px solid #cfc4b2;
+}
+
+ul {
+  margin: 0.2rem 0 0;
+  padding-left: 1.1rem;
+}

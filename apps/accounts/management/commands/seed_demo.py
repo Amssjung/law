@@ -2,7 +2,7 @@ from django.conf import settings
 from django.contrib.auth.models import Group
 from django.core.management.base import BaseCommand, CommandError
 
-from apps.accounts.models import LawFirm, User
+from apps.accounts.models import LawFirm, Team, TeamMembership, User
 
 FIRMS = (
     {"slug": "demo", "name": "演示律所"},
@@ -15,11 +15,32 @@ DEMO_USERS = (
     {"username": "demo-assistant", "display_name": "演示助理", "firm": "demo", "group": "律师助理"},
     {"username": "demo-reviewer", "display_name": "演示审核人", "firm": "demo", "group": "指定审核人"},
     {"username": "demo-other-lawyer", "display_name": "演示其他团队律师", "firm": "demo", "group": "其他团队律师"},
-    {
+        {
         "username": "demo-isolated-lawyer",
         "display_name": "隔离律所律师",
         "firm": "isolated",
         "group": "承办律师",
+    },
+)
+
+TEAMS = (
+    {
+        "firm": "demo",
+        "slug": "lead",
+        "name": "承办团队",
+        "members": ("demo-lawyer", "demo-assistant", "demo-reviewer"),
+    },
+    {
+        "firm": "demo",
+        "slug": "other",
+        "name": "其他团队",
+        "members": ("demo-other-lawyer",),
+    },
+    {
+        "firm": "isolated",
+        "slug": "lead",
+        "name": "隔离团队",
+        "members": ("demo-isolated-lawyer",),
     },
 )
 
@@ -62,6 +83,16 @@ class Command(BaseCommand):
             user.groups.add(group)
             if not user.has_usable_password():
                 unset_passwords += 1
+
+        users = {user.username: user for user in User.objects.filter(username__in=[spec["username"] for spec in DEMO_USERS])}
+        for spec in TEAMS:
+            team, _created = Team.objects.get_or_create(
+                firm=firms[spec["firm"]],
+                slug=spec["slug"],
+                defaults={"name": spec["name"]},
+            )
+            for username in spec["members"]:
+                TeamMembership.objects.get_or_create(team=team, user=users[username])
 
         self.stdout.write(
             f"firms_created={created_firms} firms_total={LawFirm.objects.count()} "

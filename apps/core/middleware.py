@@ -33,6 +33,6 @@ class DesktopCorsMiddleware:
 def _apply_cors(response, origin: str) -> None:
     response["Access-Control-Allow-Origin"] = origin
     response["Vary"] = "Origin"
-    response["Access-Control-Allow-Methods"] = "GET, OPTIONS"
-    response["Access-Control-Allow-Headers"] = "Content-Type"
+    response["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+    response["Access-Control-Allow-Headers"] = "Authorization, Content-Type, X-Client-Version"
     response["Cache-Control"] = "no-store"

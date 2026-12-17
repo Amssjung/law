@@ -1,0 +1,49 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>主体别名</title>
+  <link rel="stylesheet" href="{% static 'manage/manage.css' %}">
+</head>
+<body>
+  <main class="panel wide">
+    <p class="eyebrow">Web 管理端</p>
+    <h1>主体别名</h1>
+    {% include "manage/nav.html" %}
+    <p class="note">别名只用于冲突初筛。这里不显示案卷。</p>
+    <form method="post" action="{% url 'manage-alias-change' %}">
+      {% csrf_token %}
+      <label for="canonical_name">主体</label>
+      <input id="canonical_name" name="canonical_name" maxlength="200" required>
+      <label for="alias">别名</label>
+      <input id="alias" name="alias" maxlength="200" required>
+      <button type="submit">登记别名</button>
+    </form>
+    <table>
+      <thead>
+        <tr><th>主体</th><th>别名</th><th></th></tr>
+      </thead>
+      <tbody>
+        {% for item in aliases %}
+          <tr>
+            <td>{{ item.canonical_name }}</td>
+            <td>{{ item.alias }}</td>
+            <td>
+              <form method="post" action="{% url 'manage-alias-change' %}">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="delete">
+                <input type="hidden" name="alias_id" value="{{ item.id }}">
+                <button type="submit">删除</button>
+              </form>
+            </td>
+          </tr>
+        {% empty %}
+          <tr><td colspan="3">尚未登记别名</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </main>
+</body>
+</html>
