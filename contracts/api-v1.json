@@ -65,6 +65,22 @@
     {"method": "GET", "path": "/manage/audit/", "auth": "律所管理员"},
     {"method": "GET", "path": "/manage/aliases/", "auth": "律所管理员"},
     {"method": "GET", "path": "/manage/model/", "auth": "律所管理员"},
-    {"method": "WEBSOCKET", "path": "/ws/v1/session/", "auth": "session", "anonymous": "close-4401"}
+    {"method": "GET", "path": "/api/v1/matters/{id}/hearings/", "auth": "device"},
+    {"method": "POST", "path": "/api/v1/matters/{id}/hearings/", "auth": "device", "body": ["title"]},
+    {"method": "GET", "path": "/api/v1/hearings/{id}/", "auth": "device"},
+    {"method": "POST", "path": "/api/v1/hearings/{id}/permissions/", "auth": "device", "body": ["record_version", "basis", "allow_device", "allow_input", "allow_analysis", "allow_temporary", "allow_retention", "allow_filing", "allow_transfer"]},
+    {"method": "POST", "path": "/api/v1/hearings/{id}/pack/", "auth": "device", "body": ["material_id", "page_number"]},
+    {"method": "POST", "path": "/api/v1/hearings/{id}/open/", "auth": "device"},
+    {"method": "POST", "path": "/api/v1/hearings/{id}/recess/", "auth": "device"},
+    {"method": "POST", "path": "/api/v1/hearings/{id}/resume/", "auth": "device"},
+    {"method": "POST", "path": "/api/v1/hearings/{id}/close/", "auth": "device"},
+    {"method": "POST", "path": "/api/v1/hearings/{id}/utterances/", "auth": "device", "body": ["body", "speaker"]},
+    {"method": "POST", "path": "/api/v1/hearings/{id}/notes/", "auth": "device", "body": ["body"]},
+    {"method": "GET", "path": "/api/v1/hearings/{id}/records/", "auth": "device"},
+    {"method": "POST", "path": "/api/v1/hearings/{id}/transcript/", "auth": "device", "body": ["file", "request_id"]},
+    {"method": "POST", "path": "/api/v1/hearings/{id}/file/", "auth": "device", "body": ["filing_id"]},
+    {"method": "GET", "path": "/api/v1/hearings/{id}/export/", "auth": "device"},
+    {"method": "WEBSOCKET", "path": "/ws/v1/session/", "auth": "session", "anonymous": "close-4401"},
+    {"method": "WEBSOCKET", "path": "/ws/v1/hearings/{id}/", "auth": "device", "anonymous": "close-4401"}
   ]
 }

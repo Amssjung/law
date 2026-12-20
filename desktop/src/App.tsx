@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useState } from "react";
 import { apiRequest, detailOf } from "@/api";
 import { AgentPanel } from "@/agent";
+import { HearingPanel } from "@/hearing";
 import { MaterialsPanel } from "@/materials";
 import {
   DESK_RELOAD_PATHS,
@@ -602,6 +603,13 @@ export default function App() {
                             clientParty={selected.client_party}
                           />
                           <AgentPanel key={`agent-${selected.id}`} base={base} token={token} matterId={selected.id} />
+                          <HearingPanel
+                            key={`hearing-${selected.id}`}
+                            base={base}
+                            token={token}
+                            matterId={selected.id}
+                            roles={profile.roles}
+                          />
                         </>
                       ) : null}
                     </>

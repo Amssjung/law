@@ -26,6 +26,9 @@ import {
   switchedMaterialDraft,
   textPreview,
   agentModeLabel,
+  emptyHearingPermission,
+  hearingSocketUrl,
+  hearingTextStaysOffStorage,
   canSaveEvidenceEdit,
   evidenceEditDraft,
   evidenceRevisionRequest,
@@ -202,5 +205,33 @@ describe("desk session", () => {
     expect(isReceiptRecord({ kind: "client_claim", direction: "", origin: "manual", attribution: "this_matter" })).toBe(false);
     expect(agentModeLabel({ backend: "fixture", simulated: true })).toBe("模拟结果");
     expect(agentModeLabel({ backend: "off" })).toBe("模型已停用，请改用人工录入");
+  });
+
+  it("keeps hearing permissions closed and hearing text out of storage", () => {
+    expect(emptyHearingPermission()).toEqual({
+      allow_device: false,
+      allow_input: false,
+      allow_analysis: false,
+      allow_temporary: false,
+      allow_retention: false,
+      allow_filing: false,
+      allow_transfer: false,
+    });
+    expect(hearingSocketUrl("http://127.0.0.1:8000", 3)).toBe("ws://127.0.0.1:8000/ws/v1/hearings/3/");
+    const stored = new Map([["lawfirm.deviceKey", "device-demo"]]);
+    const storage = {
+      get length() {
+        return stored.size;
+      },
+      key(index: number) {
+        return [...stored.keys()][index] ?? null;
+      },
+      getItem(key: string) {
+        return stored.get(key) ?? null;
+      },
+    };
+    expect(hearingTextStaysOffStorage(storage, "M4MARK-DESK")).toBe(true);
+    stored.set("hearing", "M4MARK-DESK");
+    expect(hearingTextStaysOffStorage(storage, "M4MARK-DESK")).toBe(false);
   });
 });

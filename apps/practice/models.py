@@ -165,6 +165,7 @@ class AuthorizationScope(models.Model):
 
 class MaterialRecord(models.Model):
     UNASSIGNED = "unassigned"
+    PENDING_FILING = "pending_filing"
     HELD = "held"
     REVOKED = "revoked"
     PARSE_PENDING = "pending"
@@ -679,3 +680,109 @@ class SigningReview(models.Model):
 class ModelSetting(models.Model):
     firm = models.OneToOneField(LawFirm, on_delete=models.PROTECT, related_name="model_setting")
     allowed_model = models.CharField(max_length=80, blank=True, default="")
+
+
+class Hearing(models.Model):
+    PREPARING = "preparing"
+    LIVE = "live"
+    RECESSED = "recessed"
+    CLOSED = "closed"
+
+    matter = models.ForeignKey(PotentialMatter, on_delete=models.CASCADE, related_name="hearings")
+    title = models.CharField(max_length=120)
+    status = models.CharField(max_length=16, default=PREPARING)
+    permissions_confirmed = models.BooleanField(default=False)
+    needs_reconfirm = models.BooleanField(default=False)
+    record_version = models.PositiveIntegerField(default=1)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="created_hearings",
+    )
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["id"]
+
+
+class HearingPermission(models.Model):
+    hearing = models.OneToOneField(Hearing, on_delete=models.CASCADE, related_name="permission")
+    allow_device = models.BooleanField(default=False)
+    allow_input = models.BooleanField(default=False)
+    allow_analysis = models.BooleanField(default=False)
+    allow_temporary = models.BooleanField(default=False)
+    allow_retention = models.BooleanField(default=False)
+    allow_filing = models.BooleanField(default=False)
+    allow_transfer = models.BooleanField(default=False)
+    basis = models.CharField(max_length=200, blank=True, default="")
+    confirmed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="hearing_permissions",
+    )
+    confirmed_at = models.DateTimeField(null=True, blank=True)
+    record_version = models.PositiveIntegerField(default=1)
+
+
+class HearingPackItem(models.Model):
+    hearing = models.ForeignKey(Hearing, on_delete=models.CASCADE, related_name="pack_items")
+    material = models.ForeignKey(MaterialRecord, on_delete=models.PROTECT, related_name="hearing_pack_items")
+    page_number = models.PositiveIntegerField()
+    approved = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["id"]
+        constraints = [
+            models.UniqueConstraint(fields=["hearing", "material", "page_number"], name="unique_hearing_pack_page"),
+        ]
+
+
+class HearingRecord(models.Model):
+    UTTERANCE = "utterance"
+    NOTE = "note"
+    PROMPT = "prompt"
+    QUEUE = "queue"
+
+    hearing = models.ForeignKey(Hearing, on_delete=models.CASCADE, related_name="records")
+    kind = models.CharField(max_length=16)
+    body = models.TextField()
+    speaker = models.CharField(max_length=80, blank=True, default="")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="hearing_records",
+    )
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["id"]
+
+
+class HearingFiling(models.Model):
+    PENDING = "pending"
+    FILED = "filed"
+
+    hearing = models.ForeignKey(Hearing, on_delete=models.CASCADE, related_name="filings")
+    material = models.ForeignKey(MaterialRecord, on_delete=models.PROTECT, related_name="hearing_filings")
+    status = models.CharField(max_length=16, default=PENDING)
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="hearing_filings",
+    )
+    created_at = models.DateTimeField(default=timezone.now)
+    filed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["id"]
+        constraints = [
+            models.UniqueConstraint(fields=["hearing", "material"], name="unique_hearing_filing_material"),
+        ]

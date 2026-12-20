@@ -61,6 +61,23 @@ from apps.practice.materials import (
     verify_deadline,
     withdraw_deadline,
 )
+from apps.practice.hearing import (
+    add_pack_item,
+    close_hearing,
+    confirm_permissions,
+    create_hearing,
+    export_hearing,
+    file_transcript,
+    get_hearing,
+    list_hearings,
+    list_records,
+    open_hearing,
+    receive_note,
+    receive_transcript,
+    receive_utterance,
+    recess_hearing,
+    resume_hearing,
+)
 from apps.practice.models import MaterialRecord
 from apps.practice.skills import accept_suggestion, capability_for, list_suggestions, run_skill
 from config.version import MIN_CLIENT_VERSION, version_at_least
@@ -383,6 +400,82 @@ class DecisionInstructionView(ClientAPIView):
 class DecisionExecutionView(ClientAPIView):
     def post(self, request, decision_id: int):
         return finish(*record_execution(request.user, decision_id, _json_object(request)))
+
+
+class HearingListView(ClientAPIView):
+    def get(self, request, matter_id: int):
+        return finish(*list_hearings(request.user, matter_id))
+
+    def post(self, request, matter_id: int):
+        return finish(*create_hearing(request.user, matter_id, _json_object(request)))
+
+
+class HearingView(ClientAPIView):
+    def get(self, request, hearing_id: int):
+        return finish(*get_hearing(request.user, hearing_id))
+
+
+class HearingPermissionView(ClientAPIView):
+    def post(self, request, hearing_id: int):
+        return finish(*confirm_permissions(request.user, hearing_id, _json_object(request)))
+
+
+class HearingPackView(ClientAPIView):
+    def post(self, request, hearing_id: int):
+        return finish(*add_pack_item(request.user, hearing_id, _json_object(request)))
+
+
+class HearingOpenView(ClientAPIView):
+    def post(self, request, hearing_id: int):
+        return finish(*open_hearing(request.user, hearing_id))
+
+
+class HearingRecessView(ClientAPIView):
+    def post(self, request, hearing_id: int):
+        return finish(*recess_hearing(request.user, hearing_id))
+
+
+class HearingResumeView(ClientAPIView):
+    def post(self, request, hearing_id: int):
+        return finish(*resume_hearing(request.user, hearing_id))
+
+
+class HearingCloseView(ClientAPIView):
+    def post(self, request, hearing_id: int):
+        return finish(*close_hearing(request.user, hearing_id))
+
+
+class HearingUtteranceView(ClientAPIView):
+    def post(self, request, hearing_id: int):
+        return finish(*receive_utterance(request.user, hearing_id, _json_object(request), request.auth.device_id))
+
+
+class HearingNoteView(ClientAPIView):
+    def post(self, request, hearing_id: int):
+        return finish(*receive_note(request.user, hearing_id, _json_object(request), request.auth.device_id))
+
+
+class HearingRecordView(ClientAPIView):
+    def get(self, request, hearing_id: int):
+        return finish(*list_records(request.user, hearing_id))
+
+
+class HearingTranscriptView(ClientAPIView):
+    parser_classes = [MultiPartParser, FormParser]
+
+    def post(self, request, hearing_id: int):
+        request_id = request.data.get("request_id") if isinstance(request.data.get("request_id"), str) else ""
+        return finish(*receive_transcript(request.user, hearing_id, request.FILES.get("file"), request_id))
+
+
+class HearingFileView(ClientAPIView):
+    def post(self, request, hearing_id: int):
+        return finish(*file_transcript(request.user, hearing_id, _json_object(request)))
+
+
+class HearingExportView(ClientAPIView):
+    def get(self, request, hearing_id: int):
+        return finish(*export_hearing(request.user, hearing_id))
 
 
 def _text(value) -> str:

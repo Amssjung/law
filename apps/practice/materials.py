@@ -29,7 +29,7 @@ MAX_BYTES = 20 * 1024 * 1024
 REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{8,80}$")
 
 
-def import_material(user, matter_id: int, upload, request_id: str, supersedes_id: int | None):
+def import_material(user, matter_id: int, upload, request_id: str, supersedes_id: int | None, *, hearing=None):
     matter = matter_for_member(user, matter_id)
     if matter is None:
         return 404, HIDDEN, None
@@ -52,17 +52,31 @@ def import_material(user, matter_id: int, upload, request_id: str, supersedes_id
     digest = hashlib.sha256(data).hexdigest()
     previous = None
     if supersedes_id is not None:
-        previous = MaterialRecord.objects.filter(pk=supersedes_id, matter=matter, firm_id=matter.firm_id).first()
+        previous = MaterialRecord.objects.filter(
+            pk=supersedes_id, matter=matter, firm_id=matter.firm_id, state=MaterialRecord.HELD,
+        ).first()
         if previous is None:
             return 404, HIDDEN, None
     existing_request = MaterialRecord.objects.filter(firm_id=matter.firm_id, request_id=request_id).first()
     if existing_request is not None:
         if existing_request.matter_id != matter.id or existing_request.sha256 != digest:
             return 409, "同一请求不能改成另一份文件", None
+        if hearing is not None:
+            if existing_request.state not in {MaterialRecord.PENDING_FILING, MaterialRecord.HELD}:
+                return 404, HIDDEN, None
+            if not existing_request.hearing_filings.filter(hearing=hearing).exists():
+                return 409, "请求编号已用于其他来源", None
+        elif existing_request.state != MaterialRecord.HELD:
+            return 404, HIDDEN, None
         return 200, "", _receipt(existing_request, duplicate=True)
-    same_bytes = (
-        MaterialRecord.objects.filter(matter=matter, sha256=digest, state=MaterialRecord.HELD).order_by("id").first()
-    )
+    matches = MaterialRecord.objects.filter(matter=matter, sha256=digest)
+    if hearing is not None:
+        matches = matches.filter(
+            hearing_filings__hearing=hearing, state__in=[MaterialRecord.PENDING_FILING, MaterialRecord.HELD],
+        )
+    else:
+        matches = matches.filter(state=MaterialRecord.HELD)
+    same_bytes = matches.order_by("id").first()
     if same_bytes is not None and previous is None:
         return 200, "", _receipt(same_bytes, duplicate=True)
     with transaction.atomic():
@@ -88,7 +102,7 @@ def import_material(user, matter_id: int, upload, request_id: str, supersedes_id
         material = MaterialRecord.objects.create(
             firm_id=matter.firm_id,
             matter=matter,
-            state=MaterialRecord.HELD,
+            state=MaterialRecord.PENDING_FILING if hearing is not None else MaterialRecord.HELD,
             original_name=filename[:200],
             content_type=content_type,
             sha256=digest,
@@ -100,13 +114,18 @@ def import_material(user, matter_id: int, upload, request_id: str, supersedes_id
             parse_status=MaterialRecord.PARSE_PENDING,
             created_by=user,
         )
-        ParseJob.objects.create(
-            material=material,
-            task_type="parse_pages",
-            parser_version=PARSER_VERSION,
-        )
+        if hearing is None:
+            enqueue_material(material)
         record_audit(user, "material.import", "收到材料", target_type="material", target_id=material.id)
     return 201, "", _receipt(material, duplicate=False)
+
+
+def enqueue_material(material: MaterialRecord) -> None:
+    job, _ = ParseJob.objects.get_or_create(material=material, task_type="parse_pages", parser_version=PARSER_VERSION)
+    if job.status == ParseJob.CANCELLED:
+        ParseJob.objects.filter(pk=job.pk, status=ParseJob.CANCELLED).update(
+            status=ParseJob.PENDING, attempts=0, claimed_at=None, claimed_by="", last_error="",
+        )
 
 
 def _store_bytes(firm_id: int, digest: str, data: bytes) -> str | None:

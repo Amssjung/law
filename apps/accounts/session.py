@@ -38,3 +38,6 @@ def login_device(username: str, password: str, device_key: str) -> tuple[int, st
 
 def revoke_device_sessions(device: Device) -> None:
     DeviceSession.objects.filter(device=device, revoked_at__isnull=True).update(revoked_at=timezone.now())
+    from apps.practice.hearing import revoke_hearing_device
+
+    revoke_hearing_device(device.pk)

@@ -286,6 +286,49 @@ export function evidenceEditDraft(link: {
   };
 }
 
+export const HEARING_PERMISSIONS = [
+  ["allow_device", "设备"],
+  ["allow_input", "输入源"],
+  ["allow_analysis", "分析"],
+  ["allow_temporary", "临时处理"],
+  ["allow_retention", "留存"],
+  ["allow_filing", "入卷"],
+  ["allow_transfer", "外传回所"],
+] as const;
+
+export function emptyHearingPermission(): Record<(typeof HEARING_PERMISSIONS)[number][0], boolean> {
+  return {
+    allow_device: false,
+    allow_input: false,
+    allow_analysis: false,
+    allow_temporary: false,
+    allow_retention: false,
+    allow_filing: false,
+    allow_transfer: false,
+  };
+}
+
+export function hearingSocketUrl(base: string, hearingId: number): string {
+  return `${base.replace(/^http/, "ws")}/ws/v1/hearings/${hearingId}/`;
+}
+
+export function hearingTextStaysOffStorage(
+  storage: Pick<Storage, "length" | "key" | "getItem">,
+  marker: string,
+): boolean {
+  for (let index = 0; index < storage.length; index += 1) {
+    const key = storage.key(index);
+    if (!key) {
+      continue;
+    }
+    const value = storage.getItem(key) ?? "";
+    if (key.includes(marker) || value.includes(marker)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function deviceKey(storage: Pick<Storage, "getItem" | "setItem">): string {
   const existing = storage.getItem(DEVICE_KEY_STORAGE);
   if (existing && existing.trim()) {
