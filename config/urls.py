@@ -31,6 +31,9 @@ urlpatterns = [
     path("manage/audit/", manage_views.audit, name="manage-audit"),
     path("manage/aliases/", manage_views.aliases, name="manage-aliases"),
     path("manage/aliases/change/", manage_views.alias_change, name="manage-alias-change"),
+    path("manage/model/", manage_views.model_policy, name="manage-model"),
+    path("manage/model/purpose/", manage_views.model_purpose, name="manage-model-purpose"),
+    path("manage/model/setting/", manage_views.model_setting, name="manage-model-setting"),
     path("api/v1/", include("apps.practice.urls")),
 ]
 

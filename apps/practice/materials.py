@@ -175,7 +175,7 @@ def list_facts(user, matter_id: int):
         return 404, HIDDEN, None
     facts = (
         FactStatement.objects.filter(matter=matter)
-        .select_related("source_material")
+        .select_related("source_material", "ledger_transaction")
         .prefetch_related("confirmations")
         .order_by(F("occurred_on").asc(nulls_last=True), "sequence", "id")
     )
@@ -196,6 +196,8 @@ def create_fact(user, matter_id: int, payload):
     amount = _amount(payload.get("amount"))
     if payload.get("amount") not in (None, "") and amount is None:
         return 400, "金额格式不正确", None
+    if amount is not None and amount <= 0:
+        return 400, "金额必须大于零", None
     material, page, error = _resolve_source(matter, payload, page_required=False)
     if error is not None:
         return error
@@ -205,13 +207,27 @@ def create_fact(user, matter_id: int, payload):
     sequence, sequence_error = _sequence(matter, payload.get("sequence"))
     if sequence_error is not None:
         return sequence_error
+    fact_type = _text(payload.get("fact_type"))
+    if fact_type == "client_claim":
+        kind, direction = FactStatement.CLIENT_CLAIM, ""
+    elif fact_type == "income":
+        kind, direction = FactStatement.OBSERVED, "income"
+    elif fact_type == "expense":
+        kind, direction = FactStatement.OBSERVED, "expense"
+    elif fact_type == "other":
+        kind, direction = FactStatement.OBSERVED, ""
+    else:
+        return 400, "请选择事实类型：客户陈述、收入、支出或其他事实", None
+    if direction in {"income", "expense"} and amount is None:
+        return 400, "收入和支出要填写金额", None
     fact = FactStatement.objects.create(
         matter=matter,
         body=body,
         amount=amount,
         currency=_text(payload.get("currency")) or "CNY",
-        kind=FactStatement.CLIENT_CLAIM if amount is not None else FactStatement.OBSERVED,
+        kind=kind,
         status=FactStatement.OPEN,
+        direction=direction,
         source_material=material,
         source_page=page,
         occurred_on=occurred,
@@ -241,6 +257,8 @@ def update_fact(user, fact_id: int, payload):
                 "current": _fact_payload(current),
                 "submitted": {"body": body, "record_version": expected},
             }
+        if current.origin == "balance":
+            return 400, "余额由有效交易计算，不能直接修改", None
         changed = current.body != body
         if current.status == FactStatement.CONFIRMED and changed:
             latest = current.confirmations.order_by("-id").first()
@@ -259,6 +277,9 @@ def update_fact(user, fact_id: int, payload):
         if changed:
             current.record_version += 1
         current.save(update_fields=["body", "record_version", "status"])
+        restated = _restate_linked_balances(user, current)
+        if restated is not None:
+            return restated
     current.refresh_from_db()
     return 200, "", _fact_payload(current)
 
@@ -281,6 +302,10 @@ def confirm_fact(user, fact_id: int, payload):
         source_error = _confirmed_page(source, current.source_page)
         if source_error is not None:
             return source_error
+        if current.origin == "balance" or current.status == FactStatement.SUPERSEDED:
+            return 400, "历史余额只能查阅，不能重新确认", None
+        if current.amount is not None and current.amount <= 0:
+            return 400, "金额必须大于零", None
         if current.status == FactStatement.PROPOSED:
             return 400, "这是待核对的变更建议，还不能直接确认", None
         if current.record_version != expected:
@@ -305,8 +330,71 @@ def confirm_fact(user, fact_id: int, payload):
         current.status = FactStatement.CONFIRMED
         current.record_version += 1
         current.save(update_fields=["status", "record_version"])
+        restated = _restate_linked_balances(user, current)
+        if restated is not None:
+            return restated
     current.refresh_from_db()
     return 200, "", _fact_payload(current)
+
+
+def identify_fact(user, fact_id: int, payload):
+    fact = FactStatement.objects.select_related("matter").filter(pk=fact_id).first()
+    if fact is None or matter_for_member(user, fact.matter_id) is None:
+        return 404, HIDDEN, None
+    if not isinstance(payload, dict):
+        return 400, "请求格式不正确", None
+    expected = payload.get("record_version")
+    if not isinstance(expected, int):
+        return 400, "请带上当前记录版本", None
+    serial = _text(payload.get("serial"))
+    with transaction.atomic():
+        current = FactStatement.objects.select_for_update().get(pk=fact.id)
+        if current.record_version != expected:
+            return 409, "这份记录已经有新版本，请核对差异后再确认", {
+                "detail": "这份记录已经有新版本，请核对差异后再确认",
+            }
+        if current.origin == "balance":
+            return 400, "余额由有效交易计算，不能直接修改", None
+        from apps.practice.ledger import assign_serial
+
+        _txn, reason = assign_serial(current, serial)
+        if reason == "missing_serial":
+            return 400, "请填写核对后的银行流水号", None
+        if reason == "not_money":
+            return 400, "这笔记录还不能绑定交易", None
+        if reason == "bound":
+            return 400, "这笔事实已经绑定了另一条流水号", None
+        if reason == "conflict":
+            return 400, "同一流水号的金额不一致，请先人工核对", None
+        if reason == "direction":
+            return 400, "同一流水号的收支方向不一致，请先人工核对", None
+        if reason == "currency":
+            return 400, "币种不同，须先确认汇率和折算依据，不能直接抵扣", None
+        if reason == "date":
+            return 400, "同一流水号的记账日期不一致，请人工核对", None
+        current.record_version += 1
+        current.save(update_fields=["record_version"])
+        restate = _restate_linked_balances(user, current)
+        if restate is not None:
+            return restate
+    record_audit(user, "fact.identify", "核对了交易身份", target_type="fact", target_id=fact.id)
+    current.refresh_from_db()
+    return 200, "", _fact_payload(current)
+
+
+def _restate_linked_balances(user, fact):
+    from apps.practice.decisions import _apply_balance, _claim_ids_for_fact
+
+    claim_ids = _claim_ids_for_fact(fact)
+    for claim in FactStatement.objects.select_related("matter").filter(pk__in=claim_ids):
+        result = _apply_balance(user, claim.matter, claim)
+        from apps.practice.decisions import _balance_block
+
+        blocked = _balance_block(result)
+        if blocked is not None:
+            transaction.set_rollback(True)
+            return blocked
+    return None
 
 
 def list_issues(user, matter_id: int):
@@ -768,6 +856,9 @@ def _fact_payload(fact: FactStatement) -> dict:
         "kind": fact.kind,
         "status": fact.status,
         "attribution": fact.attribution,
+        "direction": fact.direction,
+        "origin": fact.origin,
+        "serial": fact.ledger_transaction.serial if fact.ledger_transaction_id else "",
         "source_material_id": fact.source_material_id,
         "source_page": fact.source_page,
         "occurred_on": fact.occurred_on.isoformat() if fact.occurred_on else None,

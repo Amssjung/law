@@ -11,6 +11,9 @@ import {
   evidenceEditDraft,
   evidenceRevisionRequest,
   evidenceStanceLabel,
+  isClientClaim,
+  isReceiptRecord,
+  moneyLabel,
   originalRequestHeaders,
   reuseRequestId,
   switchedMaterialDraft,
@@ -45,10 +48,16 @@ type FactRow = {
   id: number;
   body: string;
   amount: string | null;
+  currency: string;
   status: string;
   record_version: number;
   source_material_id: number | null;
   source_page: number | null;
+  attribution: string;
+  direction: string;
+  kind: string;
+  origin: string;
+  serial: string;
   occurred_on: string | null;
   sequence: number;
   page_text: string;
@@ -84,13 +93,13 @@ type DeadlineRow = {
   handlings?: { action: string; summary: string; created_at: string }[];
 };
 
-type DropPayload = { paths?: string[] };
 type RustFile = { name: string; bytes_base64: string };
 
 const STATUS_LABEL: Record<string, string> = {
   open: "待核",
   confirmed: "已确认",
   proposed: "待核对建议",
+  superseded: "已被后续核对替代",
 };
 
 function isEvidenceRow(value: unknown): value is EvidenceRow {
@@ -129,6 +138,9 @@ export function MaterialsPanel({
   const [originalUrl, setOriginalUrl] = useState("");
   const [compareUrl, setCompareUrl] = useState("");
   const [facts, setFacts] = useState<FactRow[]>([]);
+  const [claimFactId, setClaimFactId] = useState("");
+  const [receiptFactId, setReceiptFactId] = useState("");
+  const [serialDrafts, setSerialDrafts] = useState<Record<number, string>>({});
   const [issues, setIssues] = useState<IssueRow[]>([]);
   const [deadlines, setDeadlines] = useState<DeadlineRow[]>([]);
   const [canConfirmDeadline, setCanConfirmDeadline] = useState(false);
@@ -144,8 +156,10 @@ export function MaterialsPanel({
     version: number;
   } | null>(null);
   const [activeFactId, setActiveFactId] = useState<number | null>(null);
+  const [factType, setFactType] = useState("");
   const [factBody, setFactBody] = useState("");
   const [factAmount, setFactAmount] = useState("");
+  const [factCurrency, setFactCurrency] = useState("CNY");
   const [factMaterialId, setFactMaterialId] = useState("");
   const [factPage, setFactPage] = useState("");
   const [factDate, setFactDate] = useState("");
@@ -164,13 +178,13 @@ export function MaterialsPanel({
 
   useEffect(() => {
     let stop = false;
-    const unlisten = listen<DropPayload>("tauri://drag-drop", (event) => {
-      const path = event.payload.paths?.[0];
+    const unlisten = listen<string>("law-import-drop", (event) => {
+      const path = event.payload;
       if (!path || stop) {
         return;
       }
       void stageFromPath(path);
-    });
+    }, { target: "main" });
     return () => {
       stop = true;
       void unlisten.then((dispose) => dispose());
@@ -362,10 +376,14 @@ export function MaterialsPanel({
       setError("请写下要记录的事实");
       return;
     }
-    const payload: Record<string, string | number> = { body };
+    if (!factType) {
+      setError("请选择事实类型：客户陈述、收入、支出或其他事实");
+      return;
+    }
+    const payload: Record<string, string | number> = { body, fact_type: factType };
     if (factAmount.trim()) {
       payload.amount = factAmount.trim();
-      payload.currency = "CNY";
+      payload.currency = factCurrency.trim() || "CNY";
     }
     if (factMaterialId) {
       payload.source_material_id = Number(factMaterialId);
@@ -388,6 +406,7 @@ export function MaterialsPanel({
       return;
     }
     setFactBody("");
+    setFactType("");
     setFactAmount("");
     setFactPage("");
     setFactDate("");
@@ -407,6 +426,50 @@ export function MaterialsPanel({
       return;
     }
     setNotice("已按当前版本确认。");
+    await refresh();
+  }
+
+  async function attributeFact(fact: FactRow, attribution: string) {
+    const result = await apiRequest(base, `/api/v1/facts/${fact.id}/attribute/`, token, {
+      method: "POST",
+      body: JSON.stringify({ record_version: fact.record_version, attribution }),
+    });
+    if (!result.ok) {
+      setError(detailOf(result.body));
+      await refresh();
+      return;
+    }
+    setNotice(attribution === "this_matter" ? "已确认这笔属于本案。" : "已确认这笔不属于本案。");
+    await refresh();
+  }
+
+  async function identifyFact(fact: FactRow) {
+    const serial = (serialDrafts[fact.id] || "").trim();
+    const result = await apiRequest(base, `/api/v1/facts/${fact.id}/identify/`, token, {
+      method: "POST",
+      body: JSON.stringify({ record_version: fact.record_version, serial }),
+    });
+    if (!result.ok) {
+      setError(detailOf(result.body));
+      await refresh();
+      return;
+    }
+    setNotice("已按人工核对确认这笔交易。");
+    await refresh();
+  }
+
+  async function reconcileFacts() {
+    const result = await apiRequest(base, `/api/v1/matters/${matterId}/reconcile/`, token, {
+      method: "POST",
+      body: JSON.stringify({ claim_fact_id: Number(claimFactId), receipt_fact_id: Number(receiptFactId) }),
+    });
+    if (!result.ok) {
+      setError(detailOf(result.body));
+      await refresh();
+      return;
+    }
+    const balance = result.body.balance as { amount?: string } | undefined;
+    setNotice(balance?.amount ? `核对后的余额是 ${balance.amount}。原陈述仍保留。` : "已核对余额。");
     await refresh();
   }
 
@@ -759,6 +822,13 @@ export function MaterialsPanel({
       </div>
       <div className="flex flex-col gap-2">
         <p className="font-semibold">人工记录</p>
+        <select className="rounded-lg border border-stone-300 px-3 py-2" value={factType} onChange={(event) => setFactType(event.target.value)}>
+          <option value="">请选择事实类型</option>
+          <option value="client_claim">客户陈述</option>
+          <option value="income">收入</option>
+          <option value="expense">支出</option>
+          <option value="other">其他事实</option>
+        </select>
         <textarea
           className="min-h-20 rounded-lg border border-stone-300 px-3 py-2"
           placeholder="事实原文"
@@ -770,6 +840,12 @@ export function MaterialsPanel({
           placeholder="金额，可留空"
           value={factAmount}
           onChange={(event) => setFactAmount(event.target.value)}
+        />
+        <input
+          className="rounded-lg border border-stone-300 px-3 py-2"
+          placeholder="币种"
+          value={factCurrency}
+          onChange={(event) => setFactCurrency(event.target.value)}
         />
         <label className="flex flex-col gap-1 text-sm">
           来源材料
@@ -818,14 +894,39 @@ export function MaterialsPanel({
               {fact.sequence ? `${fact.sequence}. ` : ""}
               {fact.occurred_on ? `${fact.occurred_on} · ` : ""}
               {fact.body}
-              {fact.amount ? ` · ${fact.amount} CNY` : ""}
+              {fact.amount ? ` · ${moneyLabel(fact.amount, fact.currency)}` : ""}
+              {fact.amount ? ` · ${fact.attribution === "this_matter" ? "属于本案" : fact.attribution === "unrelated" ? "与本案无关" : "归属待核"}` : ""}
               {fact.source_page ? ` · 第 ${fact.source_page} 页` : ""}
               {` · ${STATUS_LABEL[fact.status] ?? fact.status} · 版本 ${fact.record_version}`}
             </button>
-            {fact.status !== "confirmed" ? (
+            {fact.status !== "confirmed" && fact.origin !== "balance" && fact.status !== "superseded" ? (
               <button className="ml-2 rounded-lg border border-stone-400 px-2 py-1" type="button" onClick={() => void confirmFact(fact)}>
                 按这个版本确认
               </button>
+            ) : null}
+            {fact.status === "confirmed" && fact.amount && fact.origin !== "balance" ? (
+              <span className="ml-2 inline-flex gap-2">
+                <button className="rounded-lg border border-stone-400 px-2 py-1" type="button" onClick={() => void attributeFact(fact, "this_matter")}>
+                  这笔属于本案
+                </button>
+                <button className="rounded-lg border border-stone-400 px-2 py-1" type="button" onClick={() => void attributeFact(fact, "unrelated")}>
+                  这笔与本案无关
+                </button>
+              </span>
+            ) : null}
+            {fact.serial ? <p className="mt-2 text-stone-600">流水号：{fact.serial}</p> : null}
+            {fact.amount && fact.origin !== "balance" && fact.direction && !fact.serial ? (
+              <span className="mt-2 inline-flex gap-2">
+                <input
+                  className="rounded-lg border border-stone-300 px-2 py-1"
+                  placeholder="核对后的银行流水号"
+                  value={serialDrafts[fact.id] ?? ""}
+                  onChange={(event) => setSerialDrafts((current) => ({ ...current, [fact.id]: event.target.value }))}
+                />
+                <button className="rounded-lg border border-stone-400 px-2 py-1" type="button" onClick={() => void identifyFact(fact)}>
+                  确认这笔交易
+                </button>
+              </span>
             ) : null}
             {fact.confirmations?.map((item) => (
               <p key={item.record_version} className="mt-2 text-stone-600">
@@ -834,6 +935,31 @@ export function MaterialsPanel({
             ))}
           </div>
         ))}
+        <div className="grid gap-2 md:grid-cols-2">
+          <select className="rounded-lg border border-stone-300 px-3 py-2" value={claimFactId} onChange={(event) => setClaimFactId(event.target.value)}>
+            <option value="">客户陈述</option>
+            {facts
+              .filter((fact) => isClientClaim(fact))
+              .map((fact) => (
+                <option key={fact.id} value={fact.id}>
+                  {fact.body} · {moneyLabel(fact.amount, fact.currency)}
+                </option>
+              ))}
+          </select>
+          <select className="rounded-lg border border-stone-300 px-3 py-2" value={receiptFactId} onChange={(event) => setReceiptFactId(event.target.value)}>
+            <option value="">到账记录</option>
+            {facts
+              .filter((fact) => isReceiptRecord(fact))
+              .map((fact) => (
+                <option key={fact.id} value={fact.id}>
+                  {fact.body} · {moneyLabel(fact.amount, fact.currency)}
+                </option>
+              ))}
+          </select>
+        </div>
+        <button className="w-fit rounded-lg border border-stone-400 px-3 py-2" type="button" onClick={() => void reconcileFacts()} disabled={!claimFactId || !receiptFactId}>
+          核对余额
+        </button>
         {active ? (
           <article className="rounded-lg bg-stone-100 p-3 text-sm">
             <p className="font-semibold">这一条对应的页面</p>

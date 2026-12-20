@@ -20,13 +20,16 @@ export async function apiRequest(
   if (init.body) {
     headers.set("Content-Type", "application/json");
   }
-  const response = await fetch(`${base}${path}`, {
-    ...init,
-    headers,
-    cache: "no-store",
-  });
-  const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
-  return { ok: response.ok, status: response.status, body };
+  try {
+    const response = await fetch(`${base}${path}`, { ...init, headers, cache: "no-store" });
+    if (response.status === 204) return { ok: true, status: response.status, body: {} };
+    const body = (await response.json()) as Record<string, unknown>;
+    return { ok: response.ok, status: response.status, body };
+  } catch {
+    const reading = (init.method ?? "GET").toUpperCase() === "GET";
+    const detail = reading ? "未能读取服务响应，请检查连接后刷新。" : "提交结果待核实，请重新连接并核对记录后再试。";
+    return { ok: false, status: 0, body: { detail } };
+  }
 }
 
 export async function apiUpload(

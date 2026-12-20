@@ -25,12 +25,27 @@ from apps.practice.access import (
     withdraw_filing,
     workbench,
 )
+from apps.practice.decisions import (
+    approve_decision,
+    attribute_fact,
+    authorize_signing,
+    create_decision,
+    draft_decision,
+    list_communications,
+    list_decisions,
+    reconcile_balance,
+    record_communication,
+    record_execution,
+    replace_instruction,
+    revise_decision,
+)
 from apps.practice.materials import (
     confirm_evidence,
     confirm_fact,
     create_deadline,
     create_fact,
     create_issue,
+    identify_fact,
     import_material,
     link_evidence,
     list_deadlines,
@@ -47,6 +62,7 @@ from apps.practice.materials import (
     withdraw_deadline,
 )
 from apps.practice.models import MaterialRecord
+from apps.practice.skills import accept_suggestion, capability_for, list_suggestions, run_skill
 from config.version import MIN_CLIENT_VERSION, version_at_least
 
 
@@ -286,6 +302,87 @@ class DeadlineUpdateView(ClientAPIView):
 class DeadlineWithdrawView(ClientAPIView):
     def post(self, request, deadline_id: int):
         return finish(*withdraw_deadline(request.user, deadline_id, _json_object(request)))
+
+
+class AgentCapabilityView(ClientAPIView):
+    def get(self, request):
+        return Response(capability_for(request.user))
+
+
+class SkillRunView(ClientAPIView):
+    def post(self, request, matter_id: int):
+        return finish(*run_skill(request.user, matter_id, _json_object(request)))
+
+
+class SuggestionListView(ClientAPIView):
+    def get(self, request, matter_id: int):
+        return finish(*list_suggestions(request.user, matter_id))
+
+
+class SuggestionAcceptView(ClientAPIView):
+    def post(self, request, suggestion_id: int):
+        return finish(*accept_suggestion(request.user, suggestion_id))
+
+
+class FactAttributeView(ClientAPIView):
+    def post(self, request, fact_id: int):
+        return finish(*attribute_fact(request.user, fact_id, _json_object(request)))
+
+
+class FactIdentifyView(ClientAPIView):
+    def post(self, request, fact_id: int):
+        return finish(*identify_fact(request.user, fact_id, _json_object(request)))
+
+
+class ReconcileView(ClientAPIView):
+    def post(self, request, matter_id: int):
+        return finish(*reconcile_balance(request.user, matter_id, _json_object(request)))
+
+
+class CommunicationView(ClientAPIView):
+    def get(self, request, matter_id: int):
+        return finish(*list_communications(request.user, matter_id))
+
+    def post(self, request, matter_id: int):
+        return finish(*record_communication(request.user, matter_id, _json_object(request)))
+
+
+class DecisionListView(ClientAPIView):
+    def get(self, request, matter_id: int):
+        return finish(*list_decisions(request.user, matter_id))
+
+    def post(self, request, matter_id: int):
+        return finish(*create_decision(request.user, matter_id, _json_object(request)))
+
+
+class DecisionApproveView(ClientAPIView):
+    def post(self, request, decision_id: int):
+        return finish(*approve_decision(request.user, decision_id, _json_object(request)))
+
+
+class DecisionAuthorizeView(ClientAPIView):
+    def post(self, request, decision_id: int):
+        return finish(*authorize_signing(request.user, decision_id, _json_object(request)))
+
+
+class DecisionReviseView(ClientAPIView):
+    def post(self, request, decision_id: int):
+        return finish(*revise_decision(request.user, decision_id, _json_object(request)))
+
+
+class DecisionDraftView(ClientAPIView):
+    def post(self, request, decision_id: int):
+        return finish(*draft_decision(request.user, decision_id))
+
+
+class DecisionInstructionView(ClientAPIView):
+    def post(self, request, decision_id: int):
+        return finish(*replace_instruction(request.user, decision_id, _json_object(request)))
+
+
+class DecisionExecutionView(ClientAPIView):
+    def post(self, request, decision_id: int):
+        return finish(*record_execution(request.user, decision_id, _json_object(request)))
 
 
 def _text(value) -> str:

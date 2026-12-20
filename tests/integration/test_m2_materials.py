@@ -197,7 +197,7 @@ class M2MaterialTests(TestCase):
         self.assertEqual(MaterialRecord.objects.filter(matter_id=matter_id, state=MaterialRecord.HELD).count(), 1)
         created = self.client.post(
             f"/api/v1/matters/{matter_id}/facts/",
-            data={"body": "客户陈述金额", "amount": "800000.00", "currency": "CNY"},
+            data={"body": "客户陈述金额", "amount": "800000.00", "currency": "CNY", "fact_type": "client_claim"},
             content_type="application/json",
             **headers,
         )
@@ -296,7 +296,7 @@ class M2MaterialTests(TestCase):
         )
         created = self.client.post(
             f"/api/v1/matters/{matter_id}/facts/",
-            data={"body": "第一版事实", "amount": "800000.00", "currency": "CNY"},
+            data={"body": "第一版事实", "amount": "800000.00", "currency": "CNY", "fact_type": "client_claim"},
             content_type="application/json",
             **lawyer,
         )
@@ -491,6 +491,7 @@ class M2MaterialTests(TestCase):
             f"/api/v1/matters/{matter_id}/facts/",
             data={
                 "body": "后发生的签收",
+                "fact_type": "other",
                 "source_material_id": material_id,
                 "source_page": 3,
                 "occurred_on": "2026-04-02",
@@ -503,6 +504,7 @@ class M2MaterialTests(TestCase):
             f"/api/v1/matters/{matter_id}/facts/",
             data={
                 "body": "先发生的通知",
+                "fact_type": "other",
                 "source_material_id": material_id,
                 "source_page": 3,
                 "occurred_on": "2026-03-01",
@@ -513,7 +515,7 @@ class M2MaterialTests(TestCase):
         )
         undated = self.client.post(
             f"/api/v1/matters/{matter_id}/facts/",
-            data={"body": "日期未定", "sequence": 3},
+            data={"body": "日期未定", "sequence": 3, "fact_type": "other"},
             content_type="application/json",
             **headers,
         )
@@ -664,7 +666,7 @@ class M2MaterialTests(TestCase):
         material_id = uploaded.json()["id"]
         pending = self.client.post(
             f"/api/v1/matters/{matter_id}/facts/",
-            data={"body": "引用不存在的页", "source_material_id": material_id, "source_page": 9},
+            data={"body": "引用不存在的页", "fact_type": "other", "source_material_id": material_id, "source_page": 9},
             content_type="application/json",
             **headers,
         )
@@ -705,7 +707,7 @@ class M2MaterialTests(TestCase):
         self.assertEqual(FactStatement.objects.get(pk=pending.json()["id"]).status, FactStatement.OPEN)
         rejected = self.client.post(
             f"/api/v1/matters/{matter_id}/facts/",
-            data={"body": "解析后再引用第九页", "source_material_id": material_id, "source_page": 9},
+            data={"body": "解析后再引用第九页", "fact_type": "other", "source_material_id": material_id, "source_page": 9},
             content_type="application/json",
             **headers,
         )
@@ -733,7 +735,7 @@ class M2MaterialTests(TestCase):
         self.assertEqual(dated.status_code, 400, dated.content)
         kept = self.client.post(
             f"/api/v1/matters/{matter_id}/facts/",
-            data={"body": "第一页可以核对", "source_material_id": material_id, "source_page": 1},
+            data={"body": "第一页可以核对", "fact_type": "other", "source_material_id": material_id, "source_page": 1},
             content_type="application/json",
             **headers,
         )

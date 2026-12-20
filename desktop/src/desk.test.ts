@@ -12,11 +12,20 @@ import {
   intakeBody,
   lockedDesk,
   lostReceiptMessage,
+  negotiationAuthorizesSigning,
+  planCanBeConfirmed,
+  signingActionLabel,
+  signingDraftFor,
+  withSigningDraft,
+  isClientClaim,
+  moneyLabel,
+  isReceiptRecord,
   materialDraftFor,
   originalRequestHeaders,
   reuseRequestId,
   switchedMaterialDraft,
   textPreview,
+  agentModeLabel,
   canSaveEvidenceEdit,
   evidenceEditDraft,
   evidenceRevisionRequest,
@@ -159,5 +168,39 @@ describe("desk session", () => {
     });
     expect(evidenceRevisionRequest(reloaded).record_version).toBe(3);
     expect(canSaveEvidenceEdit({ conflict: false })).toBe(true);
+  });
+
+  it("keeps negotiation and a stopped model on the manual path", () => {
+    expect(negotiationAuthorizesSigning("")).toBe(false);
+    expect(negotiationAuthorizesSigning("可以谈")).toBe(false);
+    expect(negotiationAuthorizesSigning("可以谈。")).toBe(false);
+    expect(negotiationAuthorizesSigning("可以谈，不能签约")).toBe(false);
+    expect(negotiationAuthorizesSigning("书面确认协议定稿")).toBe(false);
+    expect(negotiationAuthorizesSigning("尚未书面确认")).toBe(false);
+    expect(negotiationAuthorizesSigning("书面确认仅同意谈判")).toBe(false);
+    expect(planCanBeConfirmed("")).toBe(false);
+    expect(planCanBeConfirmed("可以谈")).toBe(false);
+    expect(planCanBeConfirmed("可以谈。")).toBe(false);
+    expect(planCanBeConfirmed("书面确认协议定稿")).toBe(true);
+    expect(planCanBeConfirmed("尚未书面确认")).toBe(true);
+    expect(planCanBeConfirmed("书面确认协议定稿。")).toBe(true);
+    expect(signingActionLabel(false)).toBe("登记签约授权");
+    expect(signingActionLabel(true)).toBe("更换签约授权");
+    const drafts = withSigningDraft({}, 1, { voucher: "方案A凭证", authorizer: "甲" });
+    const both = withSigningDraft(drafts, 2, { voucher: "方案B凭证", authorizer: "乙" });
+    expect(signingDraftFor(both, 1).voucher).toBe("方案A凭证");
+    expect(signingDraftFor(both, 2).voucher).toBe("方案B凭证");
+    expect(signingDraftFor(both, 1).authorizer).toBe("甲");
+    expect(signingDraftFor({}, 3).voucher).toBe("");
+    expect(moneyLabel("100000.00", "USD")).toBe("100000.00 USD");
+    expect(moneyLabel("800000.00", "CNY")).toBe("800000.00 CNY");
+    expect(moneyLabel("-100000.00", "CNY")).toBe("-100000.00 CNY");
+    expect(moneyLabel(null, "USD")).toBe("");
+    expect(isClientClaim({ amount: "800000.00", kind: "client_claim", direction: "", origin: "manual" })).toBe(true);
+    expect(isClientClaim({ amount: "100000.00", kind: "observed", direction: "income", origin: "manual" })).toBe(false);
+    expect(isReceiptRecord({ kind: "observed", direction: "income", origin: "manual", attribution: "this_matter" })).toBe(true);
+    expect(isReceiptRecord({ kind: "client_claim", direction: "", origin: "manual", attribution: "this_matter" })).toBe(false);
+    expect(agentModeLabel({ backend: "fixture", simulated: true })).toBe("模拟结果");
+    expect(agentModeLabel({ backend: "off" })).toBe("模型已停用，请改用人工录入");
   });
 });

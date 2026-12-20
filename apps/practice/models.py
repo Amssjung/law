@@ -238,6 +238,7 @@ class FactStatement(models.Model):
     OPEN = "open"
     CONFIRMED = "confirmed"
     PROPOSED = "proposed"
+    SUPERSEDED = "superseded"
     UNVERIFIED = "unverified"
 
     matter = models.ForeignKey(PotentialMatter, on_delete=models.CASCADE, related_name="facts")
@@ -247,6 +248,8 @@ class FactStatement(models.Model):
     kind = models.CharField(max_length=32)
     status = models.CharField(max_length=32, default=OPEN)
     attribution = models.CharField(max_length=32, blank=True, default=UNVERIFIED)
+    direction = models.CharField(max_length=16, blank=True, default="")
+    origin = models.CharField(max_length=16, blank=True, default="")
     source_material = models.ForeignKey(
         MaterialRecord,
         null=True,
@@ -258,6 +261,13 @@ class FactStatement(models.Model):
     occurred_on = models.DateField(null=True, blank=True)
     sequence = models.PositiveIntegerField(default=0)
     record_version = models.PositiveIntegerField(default=1)
+    ledger_transaction = models.ForeignKey(
+        "LedgerTransaction",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="facts",
+    )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         null=True,
@@ -418,3 +428,254 @@ class ParseJob(models.Model):
                 name="unique_parse_job",
             ),
         ]
+
+
+class ModelPurpose(models.Model):
+    FACT = "fact_extract"
+    TIMELINE = "timeline"
+    EVIDENCE = "evidence"
+    STRATEGY = "strategy"
+    DRAFT = "external_draft"
+    SUGGESTION = "suggestion"
+    METRICS = "metrics"
+
+    firm = models.ForeignKey(LawFirm, on_delete=models.PROTECT, related_name="model_purposes")
+    purpose = models.CharField(max_length=32)
+    enabled = models.BooleanField(default=True)
+    retention = models.CharField(max_length=32, default=SUGGESTION)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["firm", "purpose"], name="unique_model_purpose"),
+        ]
+
+
+class SkillRun(models.Model):
+    COMPLETED = "completed"
+    DISABLED = "disabled"
+    UNAVAILABLE = "unavailable"
+
+    firm = models.ForeignKey(LawFirm, on_delete=models.PROTECT, related_name="skill_runs")
+    matter = models.ForeignKey(
+        PotentialMatter,
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+        related_name="skill_runs",
+    )
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="skill_runs",
+    )
+    skill = models.CharField(max_length=32)
+    skill_version = models.CharField(max_length=40, default="m3-1")
+    prompt_version = models.CharField(max_length=40, default="m3-prompt-1")
+    backend = models.CharField(max_length=16)
+    status = models.CharField(max_length=32)
+    simulated = models.BooleanField(default=False)
+    material = models.ForeignKey(
+        MaterialRecord,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="skill_runs",
+    )
+    page_number = models.PositiveIntegerField(null=True, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["id"]
+
+
+class SkillSuggestion(models.Model):
+    PROPOSED = "proposed"
+    REFUSED = "refused"
+    ACCEPTED = "accepted"
+
+    run = models.ForeignKey(SkillRun, on_delete=models.CASCADE, related_name="suggestions")
+    matter = models.ForeignKey(PotentialMatter, on_delete=models.CASCADE, related_name="skill_suggestions")
+    kind = models.CharField(max_length=32)
+    candidate = models.TextField(blank=True, default="")
+    material = models.ForeignKey(
+        MaterialRecord,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="skill_suggestions",
+    )
+    material_version = models.PositiveIntegerField(null=True, blank=True)
+    page_number = models.PositiveIntegerField(null=True, blank=True)
+    occurred_on = models.DateField(null=True, blank=True)
+    support_quote = models.TextField(blank=True, default="")
+    unknown = models.TextField(blank=True, default="")
+    next_step = models.CharField(max_length=200, blank=True, default="")
+    amount = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
+    currency = models.CharField(max_length=8, blank=True, default="CNY")
+    direction = models.CharField(max_length=16, blank=True, default="")
+    support_scope = models.CharField(max_length=32, blank=True, default="")
+    relation = models.CharField(max_length=32, blank=True, default="")
+    supports = models.BooleanField(null=True, blank=True)
+    status = models.CharField(max_length=32, default=PROPOSED)
+    refusal = models.CharField(max_length=200, blank=True, default="")
+    record_version = models.PositiveIntegerField(default=1)
+
+    class Meta:
+        ordering = ["id"]
+
+
+class CommunicationEntry(models.Model):
+    matter = models.ForeignKey(PotentialMatter, on_delete=models.CASCADE, related_name="communications")
+    body = models.TextField()
+    record_version = models.PositiveIntegerField(default=1)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="communications",
+    )
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["id"]
+
+
+class DecisionRecord(models.Model):
+    PENDING = "pending"
+    APPROVED = "approved"
+    SUSPENDED = "suspended"
+    SIGNING_AUTHORIZED = "authorized"
+
+    matter = models.ForeignKey(PotentialMatter, on_delete=models.CASCADE, related_name="decisions")
+    premise = models.TextField(blank=True, default="")
+    change_reason = models.TextField(blank=True, default="")
+    options = models.TextField(blank=True, default="")
+    lawyer_opinion = models.TextField(blank=True, default="")
+    client_instruction = models.TextField(blank=True, default="")
+    approved_body = models.TextField(blank=True, default="")
+    execution_note = models.TextField(blank=True, default="")
+    signing_status = models.CharField(max_length=32, blank=True, default="")
+    signing_voucher = models.TextField(blank=True, default="")
+    status = models.CharField(max_length=32, default=PENDING)
+    plan_version = models.PositiveIntegerField(default=1)
+    record_version = models.PositiveIntegerField(default=1)
+    supersedes = models.ForeignKey(
+        "self",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="revisions",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="decisions",
+    )
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["id"]
+
+
+class LedgerTransaction(models.Model):
+    matter = models.ForeignKey(PotentialMatter, on_delete=models.CASCADE, related_name="ledger_transactions")
+    transaction_key = models.CharField(max_length=64)
+    direction = models.CharField(max_length=16, blank=True, default="")
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    currency = models.CharField(max_length=8, blank=True, default="CNY")
+    occurred_on = models.DateField(null=True, blank=True)
+    counterparty = models.CharField(max_length=80, blank=True, default="")
+    memo = models.CharField(max_length=80, blank=True, default="")
+    serial = models.CharField(max_length=80, blank=True, default="")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["matter", "transaction_key"], name="unique_ledger_transaction"),
+        ]
+
+
+class BalanceReconciliation(models.Model):
+    matter = models.ForeignKey(PotentialMatter, on_delete=models.CASCADE, related_name="balance_reconciliations")
+    claim = models.ForeignKey(FactStatement, on_delete=models.PROTECT, related_name="reconciled_as_claim")
+    receipt = models.ForeignKey(FactStatement, on_delete=models.PROTECT, related_name="reconciled_as_receipt")
+    transaction = models.ForeignKey(
+        LedgerTransaction,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="reconciliations",
+    )
+    balance = models.ForeignKey(FactStatement, on_delete=models.PROTECT, related_name="reconciled_as_balance")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["receipt"], name="unique_balance_receipt"),
+            models.UniqueConstraint(fields=["transaction"], name="unique_balance_transaction"),
+        ]
+
+
+class SigningAuthorization(models.Model):
+    ACTIVE = "active"
+    EXPIRED = "expired"
+    REPLACED = "replaced"
+    REJECTED = "rejected"
+    REVOKED = "revoked"
+
+    matter = models.ForeignKey(PotentialMatter, on_delete=models.CASCADE, related_name="signing_authorizations")
+    decision = models.ForeignKey(DecisionRecord, on_delete=models.CASCADE, related_name="authorizations")
+    plan_version = models.PositiveIntegerField()
+    voucher = models.TextField()
+    voucher_key = models.CharField(max_length=64)
+    authorizer = models.CharField(max_length=80)
+    scope = models.TextField()
+    valid_until = models.DateField()
+    status = models.CharField(max_length=16, default=ACTIVE)
+    confirmed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="signing_authorizations",
+    )
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["matter", "voucher_key"], name="unique_signing_voucher"),
+        ]
+
+
+class SigningReview(models.Model):
+    GRANTED = "granted"
+    REJECTED = "rejected"
+    REVOKED = "revoked"
+
+    matter = models.ForeignKey(PotentialMatter, on_delete=models.CASCADE, related_name="signing_reviews")
+    decision = models.ForeignKey(DecisionRecord, on_delete=models.CASCADE, related_name="signing_reviews")
+    plan_version = models.PositiveIntegerField()
+    conclusion = models.CharField(max_length=16)
+    voucher = models.TextField(blank=True, default="")
+    authorizer = models.CharField(max_length=80, blank=True, default="")
+    scope = models.TextField(blank=True, default="")
+    valid_until = models.DateField(null=True, blank=True)
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="signing_reviews",
+    )
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["id"]
+
+
+class ModelSetting(models.Model):
+    firm = models.OneToOneField(LawFirm, on_delete=models.PROTECT, related_name="model_setting")
+    allowed_model = models.CharField(max_length=80, blank=True, default="")

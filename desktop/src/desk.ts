@@ -202,6 +202,72 @@ export function canSaveEvidenceEdit(draft: { conflict?: boolean }): boolean {
   return draft.conflict !== true;
 }
 
+export function negotiationAuthorizesSigning(instruction: string): boolean {
+  void instruction;
+  return false;
+}
+
+export function planCanBeConfirmed(instruction: string): boolean {
+  const compact = instruction.replace(/[\s。．！？，、,.!?;；:：]/g, "");
+  return compact.length > 0 && compact !== "可以谈";
+}
+
+export function signingActionLabel(authorized: boolean): string {
+  return authorized ? "更换签约授权" : "登记签约授权";
+}
+
+export type SigningDraft = {
+  voucher: string;
+  authorizer: string;
+  scope: string;
+  validUntil: string;
+};
+
+export const EMPTY_SIGNING_DRAFT: SigningDraft = {
+  voucher: "",
+  authorizer: "",
+  scope: "",
+  validUntil: "",
+};
+
+export function signingDraftFor(drafts: Record<number, SigningDraft>, decisionId: number): SigningDraft {
+  return drafts[decisionId] ?? EMPTY_SIGNING_DRAFT;
+}
+
+export function withSigningDraft(
+  drafts: Record<number, SigningDraft>,
+  decisionId: number,
+  patch: Partial<SigningDraft>,
+): Record<number, SigningDraft> {
+  return { ...drafts, [decisionId]: { ...signingDraftFor(drafts, decisionId), ...patch } };
+}
+
+export function moneyLabel(amount: string | null, currency: string | null | undefined): string {
+  if (!amount) {
+    return "";
+  }
+  const code = (currency || "CNY").trim().toUpperCase() || "CNY";
+  return `${amount} ${code}`;
+}
+
+export function isClientClaim(fact: { amount: string | null; kind: string; direction: string; origin: string }): boolean {
+  return Boolean(fact.amount) && fact.kind === "client_claim" && fact.direction !== "income" && fact.direction !== "expense" && fact.origin !== "balance";
+}
+
+export function isReceiptRecord(fact: { kind: string; direction: string; origin: string; attribution: string }): boolean {
+  return fact.kind !== "client_claim" && fact.direction === "income" && fact.origin !== "balance" && fact.attribution === "this_matter";
+}
+
+export function agentModeLabel(capability: { backend: string; simulated?: boolean }): string {
+  if (capability.simulated || capability.backend === "fixture") {
+    return "模拟结果";
+  }
+  if (capability.backend === "off") {
+    return "模型已停用，请改用人工录入";
+  }
+  return "所内模型";
+}
+
 export function evidenceEditDraft(link: {
   material_id: number;
   page_number: number;

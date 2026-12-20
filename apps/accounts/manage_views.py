@@ -188,3 +188,57 @@ def alias_change(request):
     record_audit(request.user, "alias.add", "登记主体别名")
     messages.success(request, "已登记主体别名")
     return redirect("manage-aliases")
+
+
+def _model_context(request, error=""):
+    from django.conf import settings
+
+    from apps.practice.skills import ensure_model_setting, purpose_rows
+
+    setting = ensure_model_setting(request.user.firm)
+    return _context(
+        request,
+        error=error,
+        purposes=purpose_rows(request.user),
+        model_backend=settings.MODEL_BACKEND,
+        allowed_model=setting.allowed_model,
+        service_model=settings.OLLAMA_MODEL,
+    )
+
+
+@manage_only
+def model_policy(request):
+    return render(request, "manage/model.html", _model_context(request))
+
+
+@manage_only
+@require_POST
+def model_purpose(request):
+    from apps.practice.skills import set_purpose, set_retention
+
+    action = request.POST.get("action", "")
+    purpose = request.POST.get("purpose", "")
+    if action in {"enable", "disable"}:
+        updated = set_purpose(request.user, purpose, action == "enable")
+        error = "只能调整既定用途"
+    elif action == "retain":
+        updated = set_retention(request.user, purpose, request.POST.get("retention", ""))
+        error = "只能选择既定的留存限制"
+    else:
+        updated = False
+        error = "只能调整既定用途"
+    if not updated:
+        return render(request, "manage/model.html", _model_context(request, error=error), status=400)
+    messages.success(request, "已更新模型配置")
+    return redirect("manage-model")
+
+
+@manage_only
+@require_POST
+def model_setting(request):
+    from apps.practice.skills import set_allowed_model
+
+    if not set_allowed_model(request.user, request.POST.get("allowed_model", "")):
+        return render(request, "manage/model.html", _model_context(request, error="只能填写模型名称"), status=400)
+    messages.success(request, "已更新允许的模型")
+    return redirect("manage-model")

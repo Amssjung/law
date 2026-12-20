@@ -77,7 +77,7 @@ fn is_port(value: &str) -> bool {
 mod import_gate;
 
 use import_gate::{ImportFile, ImportGate};
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 
 fn rejection_message(raw: &str) -> String {
     if !cfg!(debug_assertions) && raw.trim().trim_end_matches('/').starts_with("http://") {
@@ -119,11 +119,13 @@ fn read_dropped_file(gate: State<ImportGate>, path: String) -> Result<ImportFile
 pub fn run() {
     tauri::Builder::default()
         .manage(ImportGate::default())
-        .on_webview_event(|webview, event| {
-            if let tauri::WebviewEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
-                let gate = webview.state::<ImportGate>();
-                for path in paths {
+        // The main webview is window content. Notify the UI only after the native gate runs.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                if let Some(path) = paths.first() {
+                    let gate = window.state::<ImportGate>();
                     let _ = gate.authorize(path);
+                    let _ = window.emit_to(window.label(), "law-import-drop", path);
                 }
             }
         })
