@@ -600,7 +600,12 @@ def workbench(user) -> dict:
     matter_ids = [matter.id for matter in matters]
     for task in WorkTask.objects.filter(matter_id__in=matter_ids, status=WorkTask.OPEN, kind=WorkTask.VERIFY).order_by("id"):
         pending_check.append({"id": task.id, "title": task.title, "kind": "verify", "matter_id": task.matter_id})
-    unclaimed = [matter for matter in matters if matter.assignee_id is None and matter.status in OPEN_STATUSES]
+    from apps.practice.fulfillment import fulfillment_reminders
+
+    extra = fulfillment_reminders(matters)
+    pending_check.extend(extra["pending"])
+    unclaimed = [_work_item(matter, "unclaimed") for matter in matters if matter.assignee_id is None and matter.status in OPEN_STATUSES]
+    unclaimed.extend(extra["unclaimed"])
     reviews = list(_pending_reviews(user))
     return {
         "due_soon": due_soon,
@@ -609,7 +614,7 @@ def workbench(user) -> dict:
             {"id": review.id, "title": review.summary, "kind": "pending_review", "matter_id": review.matter_id}
             for review in reviews
         ],
-        "unclaimed": [_work_item(matter, "unclaimed") for matter in unclaimed],
+        "unclaimed": unclaimed,
     }
 
 

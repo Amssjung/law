@@ -80,6 +80,18 @@
     {"method": "POST", "path": "/api/v1/hearings/{id}/transcript/", "auth": "device", "body": ["file", "request_id"]},
     {"method": "POST", "path": "/api/v1/hearings/{id}/file/", "auth": "device", "body": ["filing_id"]},
     {"method": "GET", "path": "/api/v1/hearings/{id}/export/", "auth": "device"},
+    {"method": "GET", "path": "/api/v1/matters/{id}/standing/", "auth": "device"},
+    {"method": "POST", "path": "/api/v1/matters/{id}/standing/", "auth": "device", "body": ["record_version", "procedure_status", "settlement_amount", "settlement_currency"]},
+    {"method": "POST", "path": "/api/v1/matters/{id}/performance/", "auth": "device", "body": ["label", "obligor", "amount", "currency", "due_on", "condition"]},
+    {"method": "POST", "path": "/api/v1/performance/{id}/voucher/", "auth": "device", "body": ["record_version", "voucher_material_id"]},
+    {"method": "POST", "path": "/api/v1/performance/{id}/writeoff/", "auth": "device", "body": ["record_version"]},
+    {"method": "POST", "path": "/api/v1/matters/{id}/handovers/", "auth": "device", "body": ["kind", "reason", "pause_scope", "review_on", "contact", "receiver_name", "done_items", "pending_items", "next_deadline", "materials_destination"]},
+    {"method": "POST", "path": "/api/v1/handovers/{id}/receive/", "auth": "device", "body": ["record_version", "receiver_name"]},
+    {"method": "GET", "path": "/api/v1/matters/{id}/close-check/", "auth": "device"},
+    {"method": "POST", "path": "/api/v1/matters/{id}/close/", "auth": "device", "body": ["deadline_versions", "remaining_deadlines_checked", "handover_recorded", "client_notified", "materials_returned", "fees_recorded", "end_reason", "known_result"]},
+    {"method": "POST", "path": "/api/v1/matters/{id}/archive/", "auth": "device", "body": ["record_version", "summary", "missing_items"]},
+    {"method": "POST", "path": "/api/v1/matters/{id}/archive/approve/", "auth": "device", "body": ["record_version"]},
+    {"method": "POST", "path": "/api/v1/matters/{id}/restart/", "auth": "device", "body": ["scope", "instruction_authority", "authorization_basis"]},
     {"method": "WEBSOCKET", "path": "/ws/v1/session/", "auth": "session", "anonymous": "close-4401"},
     {"method": "WEBSOCKET", "path": "/ws/v1/hearings/{id}/", "auth": "device", "anonymous": "close-4401"}
   ]

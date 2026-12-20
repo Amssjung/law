@@ -61,6 +61,20 @@ from apps.practice.materials import (
     verify_deadline,
     withdraw_deadline,
 )
+from apps.practice.fulfillment import (
+    approve_archive,
+    attach_voucher,
+    close_check,
+    close_matter,
+    create_handover,
+    create_obligation,
+    get_standing,
+    prepare_archive,
+    receive_handover,
+    restart_matter,
+    update_standing,
+    write_off,
+)
 from apps.practice.hearing import (
     add_pack_item,
     close_hearing,
@@ -476,6 +490,64 @@ class HearingFileView(ClientAPIView):
 class HearingExportView(ClientAPIView):
     def get(self, request, hearing_id: int):
         return finish(*export_hearing(request.user, hearing_id))
+
+
+class StandingView(ClientAPIView):
+    def get(self, request, matter_id: int):
+        return finish(*get_standing(request.user, matter_id))
+
+    def post(self, request, matter_id: int):
+        return finish(*update_standing(request.user, matter_id, _json_object(request)))
+
+
+class PerformanceView(ClientAPIView):
+    def post(self, request, matter_id: int):
+        return finish(*create_obligation(request.user, matter_id, _json_object(request)))
+
+
+class PerformanceVoucherView(ClientAPIView):
+    def post(self, request, obligation_id: int):
+        return finish(*attach_voucher(request.user, obligation_id, _json_object(request)))
+
+
+class PerformanceWriteoffView(ClientAPIView):
+    def post(self, request, obligation_id: int):
+        return finish(*write_off(request.user, obligation_id, _json_object(request)))
+
+
+class HandoverView(ClientAPIView):
+    def post(self, request, matter_id: int):
+        return finish(*create_handover(request.user, matter_id, _json_object(request)))
+
+
+class HandoverReceiveView(ClientAPIView):
+    def post(self, request, handover_id: int):
+        return finish(*receive_handover(request.user, handover_id, _json_object(request)))
+
+
+class CloseCheckView(ClientAPIView):
+    def get(self, request, matter_id: int):
+        return finish(*close_check(request.user, matter_id))
+
+
+class CloseMatterView(ClientAPIView):
+    def post(self, request, matter_id: int):
+        return finish(*close_matter(request.user, matter_id, _json_object(request)))
+
+
+class ArchiveView(ClientAPIView):
+    def post(self, request, matter_id: int):
+        return finish(*prepare_archive(request.user, matter_id, _json_object(request)))
+
+
+class ArchiveApproveView(ClientAPIView):
+    def post(self, request, matter_id: int):
+        return finish(*approve_archive(request.user, matter_id, _json_object(request)))
+
+
+class RestartMatterView(ClientAPIView):
+    def post(self, request, matter_id: int):
+        return finish(*restart_matter(request.user, matter_id, _json_object(request)))
 
 
 def _text(value) -> str:

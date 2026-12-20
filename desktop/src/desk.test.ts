@@ -29,6 +29,7 @@ import {
   emptyHearingPermission,
   hearingSocketUrl,
   hearingTextStaysOffStorage,
+  remainingSettlementLabel,
   canSaveEvidenceEdit,
   evidenceEditDraft,
   evidenceRevisionRequest,
@@ -233,5 +234,10 @@ describe("desk session", () => {
     expect(hearingTextStaysOffStorage(storage, "M4MARK-DESK")).toBe(true);
     stored.set("hearing", "M4MARK-DESK");
     expect(hearingTextStaysOffStorage(storage, "M4MARK-DESK")).toBe(false);
+  });
+
+  it("keeps the unverified second installment visible after the first write-off", () => {
+    expect(remainingSettlementLabel("300000.00", "")).toBe("和解款剩余 30 万元待核实");
+    expect(remainingSettlementLabel("0.00", "")).toBe("");
   });
 });

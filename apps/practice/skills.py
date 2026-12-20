@@ -241,6 +241,11 @@ def run_skill(user, matter_id: int, payload: dict):
         return 404, HIDDEN, None
     if matter.status != PotentialMatter.FILED:
         return 403, "未立案不能运行技能", None
+    from apps.practice.fulfillment import locked_write_block
+
+    blocked = locked_write_block(matter)
+    if blocked is not None:
+        return blocked
     if not isinstance(payload, dict):
         return 400, "请求格式不正确", None
     skill = str(payload.get("skill") or "")
@@ -345,6 +350,11 @@ def accept_suggestion(user, suggestion_id: int):
     if suggestion.kind == "evidence":
         return 400, "证据建议不能直接写入正式关联，请在证据关联里确认", None
     with transaction.atomic():
+        from apps.practice.fulfillment import lock_for_write
+
+        blocked = lock_for_write(suggestion.matter)
+        if blocked:
+            return blocked
         current = SkillSuggestion.objects.select_for_update().get(pk=suggestion.id)
         if current.status != SkillSuggestion.PROPOSED:
             return 409, "这条建议已经采纳", None

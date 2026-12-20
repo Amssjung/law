@@ -11,6 +11,7 @@ from django.db.models import F, Max, Prefetch
 from apps.accounts.audit import record_audit
 from apps.accounts.roles import LAWYER
 from apps.practice.access import HIDDEN, has_role, matter_for_member
+from apps.practice.fulfillment import lock_for_write, locked_write_block
 from apps.practice.models import (
     Deadline,
     DeadlineHandling,
@@ -35,6 +36,9 @@ def import_material(user, matter_id: int, upload, request_id: str, supersedes_id
         return 404, HIDDEN, None
     if matter.status != PotentialMatter.FILED:
         return 403, "未立案不能导入材料", None
+    blocked = locked_write_block(matter)
+    if blocked is not None:
+        return blocked
     if not REQUEST_ID_RE.fullmatch(request_id or ""):
         return 400, "请提供本次导入的请求编号", None
     if upload is None:
@@ -80,6 +84,9 @@ def import_material(user, matter_id: int, upload, request_id: str, supersedes_id
     if same_bytes is not None and previous is None:
         return 200, "", _receipt(same_bytes, duplicate=True)
     with transaction.atomic():
+        blocked = lock_for_write(matter)
+        if blocked:
+            return blocked
         if previous is not None:
             locked = MaterialRecord.objects.select_for_update().filter(pk=previous.pk, matter=matter).first()
             if locked is None:
@@ -201,12 +208,16 @@ def list_facts(user, matter_id: int):
     return 200, "", {"results": [_fact_payload(fact) for fact in facts]}
 
 
+@transaction.atomic
 def create_fact(user, matter_id: int, payload):
     matter = matter_for_member(user, matter_id)
     if matter is None:
         return 404, HIDDEN, None
     if matter.status != PotentialMatter.FILED:
         return 403, "未立案不能记录事实", None
+    blocked = lock_for_write(matter)
+    if blocked is not None:
+        return blocked
     if not isinstance(payload, dict):
         return 400, "请求格式不正确", None
     body = _text(payload.get("body"))
@@ -256,10 +267,14 @@ def create_fact(user, matter_id: int, payload):
     return 201, "", _fact_payload(fact)
 
 
+@transaction.atomic
 def update_fact(user, fact_id: int, payload):
     fact = FactStatement.objects.select_related("matter", "source_material").filter(pk=fact_id).first()
     if fact is None or matter_for_member(user, fact.matter_id) is None:
         return 404, HIDDEN, None
+    blocked = lock_for_write(fact.matter)
+    if blocked:
+        return blocked
     if not isinstance(payload, dict):
         return 400, "请求格式不正确", None
     expected = payload.get("record_version")
@@ -303,10 +318,14 @@ def update_fact(user, fact_id: int, payload):
     return 200, "", _fact_payload(current)
 
 
+@transaction.atomic
 def confirm_fact(user, fact_id: int, payload):
     fact = FactStatement.objects.select_related("matter").filter(pk=fact_id).first()
     if fact is None or matter_for_member(user, fact.matter_id) is None:
         return 404, HIDDEN, None
+    blocked = lock_for_write(fact.matter)
+    if blocked:
+        return blocked
     if not isinstance(payload, dict):
         return 400, "请求格式不正确", None
     expected = payload.get("record_version")
@@ -356,10 +375,14 @@ def confirm_fact(user, fact_id: int, payload):
     return 200, "", _fact_payload(current)
 
 
+@transaction.atomic
 def identify_fact(user, fact_id: int, payload):
     fact = FactStatement.objects.select_related("matter").filter(pk=fact_id).first()
     if fact is None or matter_for_member(user, fact.matter_id) is None:
         return 404, HIDDEN, None
+    blocked = lock_for_write(fact.matter)
+    if blocked:
+        return blocked
     if not isinstance(payload, dict):
         return 400, "请求格式不正确", None
     expected = payload.get("record_version")
@@ -424,12 +447,16 @@ def list_issues(user, matter_id: int):
     return 200, "", {"results": [_issue_payload(issue) for issue in issues]}
 
 
+@transaction.atomic
 def create_issue(user, matter_id: int, payload):
     matter = matter_for_member(user, matter_id)
     if matter is None:
         return 404, HIDDEN, None
     if matter.status != PotentialMatter.FILED:
         return 403, "未立案不能记录争点", None
+    blocked = lock_for_write(matter)
+    if blocked is not None:
+        return blocked
     if not isinstance(payload, dict):
         return 400, "请求格式不正确", None
     title = _text(payload.get("title"))[:200]
@@ -441,10 +468,14 @@ def create_issue(user, matter_id: int, payload):
     return 201, "", _issue_payload(issue)
 
 
+@transaction.atomic
 def link_evidence(user, issue_id: int, payload):
     issue = Issue.objects.select_related("matter").filter(pk=issue_id).first()
     if issue is None or matter_for_member(user, issue.matter_id) is None:
         return 404, HIDDEN, None
+    blocked = lock_for_write(issue.matter)
+    if blocked:
+        return blocked
     if issue.matter.status != PotentialMatter.FILED:
         return 403, "未立案不能关联证据", None
     if not isinstance(payload, dict):
@@ -476,10 +507,14 @@ def link_evidence(user, issue_id: int, payload):
     return 201, "", _issue_payload(_fresh_issue(issue.id))
 
 
+@transaction.atomic
 def confirm_evidence(user, link_id: int, payload):
     link, error = _evidence_for_member(user, link_id)
     if error is not None:
         return error
+    blocked = lock_for_write(link.issue.matter)
+    if blocked:
+        return blocked
     expected, version_error = _expected_version(payload)
     if version_error is not None:
         return version_error
@@ -503,10 +538,14 @@ def confirm_evidence(user, link_id: int, payload):
     return 200, "", _issue_payload(_fresh_issue(link.issue_id))
 
 
+@transaction.atomic
 def update_evidence(user, link_id: int, payload):
     link, error = _evidence_for_member(user, link_id)
     if error is not None:
         return error
+    blocked = lock_for_write(link.issue.matter)
+    if blocked:
+        return blocked
     expected, version_error = _expected_version(payload)
     if version_error is not None:
         return version_error
@@ -584,10 +623,14 @@ def update_evidence(user, link_id: int, payload):
     return 200, "", _issue_payload(_fresh_issue(link.issue_id))
 
 
+@transaction.atomic
 def unlink_evidence(user, link_id: int, payload):
     link, error = _evidence_for_member(user, link_id)
     if error is not None:
         return error
+    blocked = lock_for_write(link.issue.matter)
+    if blocked:
+        return blocked
     expected, version_error = _expected_version(payload)
     if version_error is not None:
         return version_error
@@ -613,12 +656,16 @@ def list_deadlines(user, matter_id: int):
     }
 
 
+@transaction.atomic
 def create_deadline(user, matter_id: int, payload):
     matter = matter_for_member(user, matter_id)
     if matter is None:
         return 404, HIDDEN, None
     if matter.status != PotentialMatter.FILED:
         return 403, "未立案不能登记期限", None
+    blocked = lock_for_write(matter)
+    if blocked is not None:
+        return blocked
     if not isinstance(payload, dict):
         return 400, "请求格式不正确", None
     trigger = _text(payload.get("trigger_event"))
@@ -668,10 +715,14 @@ def create_deadline(user, matter_id: int, payload):
     return (201 if created else 200), "", _deadline_payload(deadline)
 
 
+@transaction.atomic
 def verify_deadline(user, deadline_id: int, payload):
     deadline = Deadline.objects.select_related("matter").filter(pk=deadline_id).first()
     if deadline is None or matter_for_member(user, deadline.matter_id) is None:
         return 404, HIDDEN, None
+    blocked = lock_for_write(deadline.matter)
+    if blocked:
+        return blocked
     if deadline.verification_status == Deadline.WITHDRAWN:
         return 400, "这条期限已经撤销", None
     if not _is_responsible_lawyer(user, deadline.matter):
@@ -706,10 +757,14 @@ def verify_deadline(user, deadline_id: int, payload):
     return 200, "", _deadline_payload(current)
 
 
+@transaction.atomic
 def update_deadline(user, deadline_id: int, payload):
     deadline, error = _open_deadline(user, deadline_id)
     if error is not None:
         return error
+    blocked = lock_for_write(deadline.matter)
+    if blocked:
+        return blocked
     expected, version_error = _expected_version(payload)
     if version_error is not None:
         return version_error
@@ -781,10 +836,14 @@ def update_deadline(user, deadline_id: int, payload):
     return 200, "", _deadline_payload(saved)
 
 
+@transaction.atomic
 def withdraw_deadline(user, deadline_id: int, payload):
     deadline, error = _open_deadline(user, deadline_id)
     if error is not None:
         return error
+    blocked = lock_for_write(deadline.matter)
+    if blocked:
+        return blocked
     expected, version_error = _expected_version(payload)
     if version_error is not None:
         return version_error

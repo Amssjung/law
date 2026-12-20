@@ -139,12 +139,18 @@ def list_hearings(user, matter_id: int):
     return 200, "", {"results": list(rows)}
 
 
+@transaction.atomic
 def create_hearing(user, matter_id: int, payload: dict):
     matter = matter_for_member(user, matter_id)
     if matter is None:
         return 404, HIDDEN, None
     if matter.status != PotentialMatter.FILED:
         return 403, "立案后才能建立庭次", None
+    from apps.practice.fulfillment import lock_for_write
+
+    blocked = lock_for_write(matter)
+    if blocked is not None:
+        return blocked
     if not _can_work(user):
         return 403, "当前身份不能建立庭次", None
     title = _text(payload.get("title")) or "本次开庭"
@@ -503,6 +509,11 @@ def file_transcript(user, hearing_id: int, payload: dict):
     permission = _permission(hearing)
     if not permission.allow_filing:
         return 403, "未获准入卷的内容不能写入卷宗", None
+    from apps.practice.fulfillment import lock_for_write
+
+    blocked = lock_for_write(hearing.matter)
+    if blocked:
+        return blocked
     filing_id = payload.get("filing_id")
     filing = HearingFiling.objects.select_for_update().select_related("material").filter(
         pk=filing_id, hearing=hearing, material__matter=hearing.matter,

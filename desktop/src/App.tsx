@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useState } from "react";
 import { apiRequest, detailOf } from "@/api";
 import { AgentPanel } from "@/agent";
+import { FulfillmentPanel } from "@/fulfillment";
 import { HearingPanel } from "@/hearing";
 import { MaterialsPanel } from "@/materials";
 import {
@@ -609,6 +610,13 @@ export default function App() {
                             token={token}
                             matterId={selected.id}
                             roles={profile.roles}
+                          />
+                          <FulfillmentPanel
+                            onChange={() => void refresh(base, token)}
+                            key={`fulfillment-${selected.id}`}
+                            base={base}
+                            token={token}
+                            matterId={selected.id}
                           />
                         </>
                       ) : null}

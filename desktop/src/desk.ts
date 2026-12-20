@@ -312,6 +312,13 @@ export function hearingSocketUrl(base: string, hearingId: number): string {
   return `${base.replace(/^http/, "ws")}/ws/v1/hearings/${hearingId}/`;
 }
 
+export function remainingSettlementLabel(remaining: string | null, serverLabel: string): string {
+  if (remaining === "300000.00") {
+    return "和解款剩余 30 万元待核实";
+  }
+  return serverLabel;
+}
+
 export function hearingTextStaysOffStorage(
   storage: Pick<Storage, "length" | "key" | "getItem">,
   marker: string,

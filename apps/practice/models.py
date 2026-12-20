@@ -386,6 +386,8 @@ class DeadlineHandling(models.Model):
 
 class WorkTask(models.Model):
     VERIFY = "verify"
+    HANDOVER = "handover"
+    PERFORMANCE = "performance"
     OPEN = "open"
     DONE = "done"
 
@@ -786,3 +788,174 @@ class HearingFiling(models.Model):
         constraints = [
             models.UniqueConstraint(fields=["hearing", "material"], name="unique_hearing_filing_material"),
         ]
+
+
+class MatterStanding(models.Model):
+    ENGAGEMENT_ACTIVE = "active"
+    ENGAGEMENT_PAUSED = "paused"
+    ENGAGEMENT_ENDED = "ended"
+    ENGAGEMENT_TRANSFERRED = "transferred"
+    PROCEDURE_ONGOING = "ongoing"
+    PROCEDURE_FIRST_INSTANCE_ENDED = "first_instance_ended"
+    PROCEDURE_APPEAL_PENDING = "appeal_pending"
+    PROCEDURE_UNKNOWN = "unknown"
+    PERFORMANCE_NOT_STARTED = "not_started"
+    PERFORMANCE_IN_PROGRESS = "in_progress"
+    PERFORMANCE_PENDING_VERIFY = "pending_verify"
+    PERFORMANCE_PAID = "paid"
+    PERFORMANCE_UNKNOWN = "unknown"
+    OUTCOME_UNKNOWN = "unknown"
+    OUTCOME_SETTLED = "settled"
+    OUTCOME_JUDGMENT = "judgment"
+    OUTCOME_WITHDRAWN = "withdrawn"
+
+    matter = models.OneToOneField(PotentialMatter, on_delete=models.CASCADE, related_name="standing")
+    engagement_status = models.CharField(max_length=32, default=ENGAGEMENT_ACTIVE)
+    procedure_status = models.CharField(max_length=32, default=PROCEDURE_ONGOING)
+    performance_status = models.CharField(max_length=32, default=PERFORMANCE_NOT_STARTED)
+    outcome = models.CharField(max_length=32, default=OUTCOME_UNKNOWN)
+    settlement_amount = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
+    settlement_fixed = models.BooleanField(default=False)
+    settlement_currency = models.CharField(max_length=8, default="CNY")
+    pause_scope = models.CharField(max_length=200, blank=True, default="")
+    pause_reason = models.CharField(max_length=300, blank=True, default="")
+    pause_review_on = models.DateField(null=True, blank=True)
+    pause_contact = models.CharField(max_length=120, blank=True, default="")
+    closed = models.BooleanField(default=False)
+    archive_locked = models.BooleanField(default=False)
+    record_version = models.PositiveIntegerField(default=1)
+    updated_at = models.DateTimeField(default=timezone.now)
+
+
+class PerformanceObligation(models.Model):
+    OPEN = "open"
+    VOUCHER_RECEIVED = "voucher_received"
+    WRITTEN_OFF = "written_off"
+
+    matter = models.ForeignKey(PotentialMatter, on_delete=models.CASCADE, related_name="performance_obligations")
+    label = models.CharField(max_length=120)
+    obligor = models.CharField(max_length=120, blank=True, default="")
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    currency = models.CharField(max_length=8, default="CNY")
+    due_on = models.DateField(null=True, blank=True)
+    condition = models.CharField(max_length=300, blank=True, default="")
+    status = models.CharField(max_length=32, default=OPEN)
+    voucher_material = models.ForeignKey(
+        MaterialRecord,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="performance_vouchers",
+    )
+    written_off_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="written_off_obligations",
+    )
+    written_off_at = models.DateTimeField(null=True, blank=True)
+    record_version = models.PositiveIntegerField(default=1)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["id"]
+
+
+class HandoverRecord(models.Model):
+    PAUSE = "pause"
+    TERMINATE = "terminate"
+    LAWYER_EXIT = "lawyer_exit"
+    STAGE_END = "stage_end"
+    TRANSFER = "transfer"
+    UNCLAIMED = "unclaimed"
+    RECEIVED = "received"
+
+    matter = models.ForeignKey(PotentialMatter, on_delete=models.CASCADE, related_name="handovers")
+    kind = models.CharField(max_length=32)
+    pause_scope = models.CharField(max_length=200, blank=True, default="")
+    reason = models.CharField(max_length=300, blank=True, default="")
+    review_on = models.DateField(null=True, blank=True)
+    contact = models.CharField(max_length=120, blank=True, default="")
+    done_items = models.TextField(blank=True, default="")
+    pending_items = models.TextField(blank=True, default="")
+    next_deadline = models.CharField(max_length=200, blank=True, default="")
+    materials_destination = models.CharField(max_length=200, blank=True, default="")
+    receiver_name = models.CharField(max_length=120, blank=True, default="")
+    status = models.CharField(max_length=32, default=UNCLAIMED)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="created_handovers",
+    )
+    record_version = models.PositiveIntegerField(default=1)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["id"]
+
+
+class CloseRecord(models.Model):
+    matter = models.OneToOneField(PotentialMatter, on_delete=models.CASCADE, related_name="close_record")
+    remaining_deadlines_checked = models.BooleanField(default=False)
+    handover_recorded = models.BooleanField(default=False)
+    client_notified = models.BooleanField(default=False)
+    materials_returned = models.BooleanField(default=False)
+    fees_recorded = models.BooleanField(default=False)
+    end_reason = models.CharField(max_length=300, blank=True, default="")
+    known_result = models.CharField(max_length=300, blank=True, default="")
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="approved_closes",
+    )
+    approved_at = models.DateTimeField(null=True, blank=True)
+    record_version = models.PositiveIntegerField(default=1)
+
+
+class ArchiveRecord(models.Model):
+    DRAFT = "draft"
+    APPROVED = "approved"
+
+    matter = models.ForeignKey(PotentialMatter, on_delete=models.CASCADE, related_name="archives")
+    catalog = models.JSONField(default=list, blank=True)
+    missing_items = models.JSONField(default=list, blank=True)
+    summary = models.TextField(blank=True, default="")
+    end_reason = models.CharField(max_length=300, blank=True, default="")
+    known_result = models.CharField(max_length=300, blank=True, default="")
+    status = models.CharField(max_length=16, default=DRAFT)
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="approved_archives",
+    )
+    approved_at = models.DateTimeField(null=True, blank=True)
+    locked = models.BooleanField(default=False)
+    record_version = models.PositiveIntegerField(default=1)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["id"]
+
+
+class MatterRestart(models.Model):
+    # Keep the original review separate from the conflict-pending intake.
+    scope = models.TextField(blank=True, default="")
+    instruction_authority = models.TextField(blank=True, default="")
+    authorization_basis = models.TextField(blank=True, default="")
+    previous_matter = models.ForeignKey(PotentialMatter, on_delete=models.PROTECT, related_name="restarts_from")
+    new_matter = models.OneToOneField(PotentialMatter, on_delete=models.PROTECT, related_name="restarted_from")
+    previous_archive = models.ForeignKey(ArchiveRecord, on_delete=models.PROTECT, related_name="restarts")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="matter_restarts",
+    )
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["id"]
