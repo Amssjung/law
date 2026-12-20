@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useState } from "react";
 import { apiRequest, detailOf } from "@/api";
 import { AgentPanel } from "@/agent";
+import { ArchiveLibrary, CardReviewQueue, CardsPanel } from "@/cards";
 import { FulfillmentPanel } from "@/fulfillment";
 import { HearingPanel } from "@/hearing";
 import { MaterialsPanel } from "@/materials";
@@ -59,7 +60,7 @@ type Matter = {
   candidate_lawyers?: LawyerOption[];
 };
 
-type WorkItem = { id: number; title: string; kind: string };
+type WorkItem = { id: number; title: string; kind: string; record_version?: number };
 
 type Workbench = {
   due_soon: WorkItem[];
@@ -137,6 +138,7 @@ export default function App() {
   const [error, setError] = useState("尚未连接");
   const [notice, setNotice] = useState("");
   const [panel, setPanel] = useState<"workbench" | "intake" | "review">("workbench");
+  const [cardRefresh, setCardRefresh] = useState(0);
   const [workbench, setWorkbench] = useState<Workbench | null>(null);
   const [matters, setMatters] = useState<Matter[]>([]);
   const [reviews, setReviews] = useState<Review[]>([]);
@@ -442,7 +444,7 @@ export default function App() {
               {profile.display_name} · {profile.firm} · {profile.roles.join("、")}
             </p>
             <div className="flex gap-2">
-              <button className="rounded-lg border border-stone-400 px-3 py-2" type="button" onClick={() => void refresh(base, token)}>
+              <button className="rounded-lg border border-stone-400 px-3 py-2" type="button" onClick={() => { setCardRefresh((value) => value + 1); void refresh(base, token); }}>
                 刷新
               </button>
               <button className="rounded-lg border border-stone-400 px-3 py-2" type="button" onClick={() => void lock()}>
@@ -468,6 +470,17 @@ export default function App() {
               <WorkList title="待审" items={workbench.pending_review} />
               <WorkList title="无人认领" items={workbench.unclaimed} />
             </div>
+          ) : null}
+          {panel === "workbench" && token ? (
+            <ArchiveLibrary
+              key={cardRefresh}
+              base={base}
+              token={token}
+              onOpen={(matterId) => {
+                showPanel("intake");
+                void openMatter(matterId);
+              }}
+            />
           ) : null}
           {panel === "intake" ? (
             <div className="flex flex-col gap-3 rounded-xl border border-stone-300 bg-white p-4">
@@ -618,6 +631,14 @@ export default function App() {
                             token={token}
                             matterId={selected.id}
                           />
+                          <CardsPanel
+                            key={`cards-${selected.id}`}
+                            refreshId={cardRefresh}
+                            base={base}
+                            token={token}
+                            matterId={selected.id}
+                            roles={profile.roles}
+                          />
                         </>
                       ) : null}
                     </>
@@ -627,12 +648,24 @@ export default function App() {
             </div>
           ) : null}
           {panel === "review" ? (
-            <ul className="flex flex-col gap-3">
-              {reviews.map((review) => (
-                <ReviewCard key={review.id} review={review} onDecide={decide} onWithdraw={withdrawFiling} />
-              ))}
-              {reviews.length === 0 ? <li>暂无需要你处理的审核。</li> : null}
-            </ul>
+            <div className="flex flex-col gap-3">
+              <ul className="flex flex-col gap-3">
+                {reviews.map((review) => (
+                  <ReviewCard key={review.id} review={review} onDecide={decide} onWithdraw={withdrawFiling} />
+                ))}
+                {reviews.length === 0 && !workbench?.pending_review.some((item) => item.kind === "card_review")
+                  ? <li>暂无需要你处理的审核。</li> : null}
+              </ul>
+              {token ? (
+                <CardReviewQueue
+                  key={cardRefresh}
+                  base={base}
+                  token={token}
+                  items={(workbench?.pending_review ?? []).filter((item) => item.kind === "card_review")}
+                  onDone={() => void refresh(base, token)}
+                />
+              ) : null}
+            </div>
           ) : null}
         </section>
       ) : null}

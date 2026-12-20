@@ -30,6 +30,8 @@ import {
   hearingSocketUrl,
   hearingTextStaysOffStorage,
   remainingSettlementLabel,
+  noMatchLabel,
+  cardPublishReady,
   canSaveEvidenceEdit,
   evidenceEditDraft,
   evidenceRevisionRequest,
@@ -239,5 +241,33 @@ describe("desk session", () => {
   it("keeps the unverified second installment visible after the first write-off", () => {
     expect(remainingSettlementLabel("300000.00", "")).toBe("和解款剩余 30 万元待核实");
     expect(remainingSettlementLabel("0.00", "")).toBe("");
+  });
+
+  it("says when no comparable card is available", () => {
+    expect(noMatchLabel([], "")).toBe("在当前获准范围内未找到可比案例");
+    expect(noMatchLabel([{ id: 1 }], "")).toBe("");
+  });
+
+  it("keeps card publication unchecked until the reviewer confirms each item", () => {
+    expect(
+      cardPublishReady({
+        reuseAllowed: false,
+        identityChecked: false,
+        deidentified: false,
+        teamId: "",
+        purpose: "",
+        validUntil: "",
+      }),
+    ).toBe(false);
+    expect(
+      cardPublishReady({
+        reuseAllowed: true,
+        identityChecked: true,
+        deidentified: true,
+        teamId: "2",
+        purpose: "类案对照",
+        validUntil: "2027-12-31",
+      }),
+    ).toBe(true);
   });
 });

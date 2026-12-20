@@ -15,7 +15,8 @@ DEMO_USERS = (
     {"username": "demo-assistant", "display_name": "演示助理", "firm": "demo", "group": "律师助理"},
     {"username": "demo-reviewer", "display_name": "演示审核人", "firm": "demo", "group": "指定审核人"},
     {"username": "demo-other-lawyer", "display_name": "演示其他团队律师", "firm": "demo", "group": "其他团队律师"},
-        {
+    {"username": "demo-other-colleague", "display_name": "其他团队承办律师", "firm": "demo", "group": "承办律师"},
+    {
         "username": "demo-isolated-lawyer",
         "display_name": "隔离律所律师",
         "firm": "isolated",
@@ -34,7 +35,7 @@ TEAMS = (
         "firm": "demo",
         "slug": "other",
         "name": "其他团队",
-        "members": ("demo-other-lawyer",),
+        "members": ("demo-other-lawyer", "demo-other-colleague"),
     },
     {
         "firm": "isolated",

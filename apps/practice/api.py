@@ -61,6 +61,17 @@ from apps.practice.materials import (
     verify_deadline,
     withdraw_deadline,
 )
+from apps.practice.cards import (
+    adopt_question,
+    create_card_draft,
+    flag_matter_cards,
+    get_card,
+    list_archives,
+    list_matter_cards,
+    review_card,
+    submit_card,
+    withdraw_card,
+)
 from apps.practice.fulfillment import (
     approve_archive,
     attach_voucher,
@@ -189,7 +200,7 @@ class FileMatterView(ClientAPIView):
 
 class AnalogousView(ClientAPIView):
     def post(self, request, matter_id: int):
-        return finish(*analogous_cases(request.user, matter_id))
+        return finish(*analogous_cases(request.user, matter_id, _json_object(request)))
 
 
 class ReviewListView(ClientAPIView):
@@ -548,6 +559,49 @@ class ArchiveApproveView(ClientAPIView):
 class RestartMatterView(ClientAPIView):
     def post(self, request, matter_id: int):
         return finish(*restart_matter(request.user, matter_id, _json_object(request)))
+
+
+class ArchiveLibraryView(ClientAPIView):
+    def get(self, request):
+        return Response(list_archives(request.user, request.query_params))
+
+
+class MatterCardView(ClientAPIView):
+    def get(self, request, matter_id: int):
+        return finish(*list_matter_cards(request.user, matter_id))
+
+    def post(self, request, matter_id: int):
+        return finish(*create_card_draft(request.user, matter_id, _json_object(request)))
+
+
+class CardView(ClientAPIView):
+    def get(self, request, card_id: int):
+        return finish(*get_card(request.user, card_id))
+
+
+class CardSubmitView(ClientAPIView):
+    def post(self, request, card_id: int):
+        return finish(*submit_card(request.user, card_id, _json_object(request)))
+
+
+class CardReviewView(ClientAPIView):
+    def post(self, request, card_id: int):
+        return finish(*review_card(request.user, card_id, _json_object(request)))
+
+
+class CardWithdrawView(ClientAPIView):
+    def post(self, request, card_id: int):
+        return finish(*withdraw_card(request.user, card_id, _json_object(request)))
+
+
+class CardAdoptView(ClientAPIView):
+    def post(self, request, card_id: int):
+        return finish(*adopt_question(request.user, card_id, _json_object(request)))
+
+
+class CardRecheckView(ClientAPIView):
+    def post(self, request, matter_id: int):
+        return finish(*flag_matter_cards(request.user, matter_id, _json_object(request)))
 
 
 def _text(value) -> str:

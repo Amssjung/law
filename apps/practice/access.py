@@ -7,7 +7,7 @@ from django.utils import timezone
 
 from apps.accounts.audit import record_audit
 from apps.accounts.models import TeamMembership, User
-from apps.accounts.roles import ASSISTANT, LAWYER, REVIEWER
+from apps.accounts.roles import ASSISTANT, LAWYER, OTHER_LAWYER, REVIEWER
 from apps.practice.conflict import screen_conflicts
 from apps.practice.models import (
     AuthorizationScope,
@@ -36,6 +36,10 @@ def is_team_member(user, matter: PotentialMatter) -> bool:
 
 def has_role(user, role: str) -> bool:
     return user.groups.filter(name=role).exists()
+
+
+def is_lawyer(user) -> bool:
+    return has_role(user, LAWYER) or has_role(user, OTHER_LAWYER)
 
 
 def _has_case_grant(user, matter: PotentialMatter) -> bool:
@@ -130,7 +134,7 @@ def _candidate_lawyers(matter: PotentialMatter, viewer=None) -> list[dict]:
         User.objects.filter(
             firm_id=matter.firm_id,
             memberships__team_id=matter.team_id,
-            groups__name=LAWYER,
+            groups__name__in=(LAWYER, OTHER_LAWYER),
         )
         .distinct()
         .order_by("id")
@@ -316,8 +320,8 @@ def _open_case(matter: PotentialMatter, responsible, requester, snapshot: dict) 
         ]
     )
     _grant_case(matter, responsible, LAWYER)
-    if requester.id != responsible.id and (has_role(requester, ASSISTANT) or has_role(requester, LAWYER)):
-        role_name = ASSISTANT if has_role(requester, ASSISTANT) else LAWYER
+    if requester.id != responsible.id and (has_role(requester, ASSISTANT) or is_lawyer(requester)):
+        role_name = ASSISTANT if has_role(requester, ASSISTANT) else (LAWYER if has_role(requester, LAWYER) else OTHER_LAWYER)
         _grant_case(matter, requester, role_name)
 
 
@@ -325,7 +329,7 @@ def _responsible_lawyer(matter: PotentialMatter, lawyer_id: int | None):
     if lawyer_id is None:
         return None
     lawyer = User.objects.filter(pk=lawyer_id, firm_id=matter.firm_id).first()
-    if lawyer is None or not has_role(lawyer, LAWYER) or not is_team_member(lawyer, matter):
+    if lawyer is None or not is_lawyer(lawyer) or not is_team_member(lawyer, matter):
         return None
     return lawyer
 
@@ -340,7 +344,7 @@ def file_matter(user, matter_id: int, responsible_lawyer_id: int | None) -> tupl
         return 403, "冲突未放行，不能立案", None
     if not _engagement_ready(matter):
         return 403, "委托范围、客户指示权和授权依据确认后才能立案", None
-    if not (has_role(user, ASSISTANT) or has_role(user, LAWYER)):
+    if not (has_role(user, ASSISTANT) or is_lawyer(user)):
         return 403, "当前身份不能立案", None
     lawyer = _responsible_lawyer(matter, responsible_lawyer_id)
     if lawyer is None:
@@ -390,13 +394,10 @@ def file_matter(user, matter_id: int, responsible_lawyer_id: int | None) -> tupl
     return 200, "", payload
 
 
-def analogous_cases(user, matter_id: int) -> tuple[int, str, dict | None]:
-    matter = matter_for_member(user, matter_id)
-    if matter is None:
-        return 404, HIDDEN, None
-    if matter.status != PotentialMatter.FILED:
-        return 403, "未受理事项不能用于类案推荐", None
-    return 200, "", {"results": []}
+def analogous_cases(user, matter_id: int, payload=None) -> tuple[int, str, dict | None]:
+    from apps.practice.cards import search_analogous
+
+    return search_analogous(user, matter_id, payload if isinstance(payload, dict) else {})
 
 
 def visible_reviews(user):
@@ -409,7 +410,7 @@ def visible_reviews(user):
 def review_payload(review: ReviewEvent, user) -> dict:
     matter = review.matter
     lawyer = review.responsible_lawyer
-    is_responsible = review.kind == ReviewEvent.FILE_CASE and review.responsible_lawyer_id == user.id and has_role(user, LAWYER)
+    is_responsible = review.kind == ReviewEvent.FILE_CASE and review.responsible_lawyer_id == user.id and is_lawyer(user)
     can_decide = review.status == ReviewEvent.PENDING and review.requested_by_id != user.id and (
         (review.kind == ReviewEvent.CONFLICT and has_role(user, REVIEWER)) or is_responsible
     )
@@ -461,7 +462,7 @@ def decide_review(
         return 404, HIDDEN, None
     is_reviewer = has_role(user, REVIEWER)
     is_responsible = (
-        review.kind == ReviewEvent.FILE_CASE and review.responsible_lawyer_id == user.id and has_role(user, LAWYER)
+        review.kind == ReviewEvent.FILE_CASE and review.responsible_lawyer_id == user.id and is_lawyer(user)
     )
     if review.requested_by_id == user.id:
         return 403, "不能批准自己提交的操作", None
@@ -549,7 +550,7 @@ def _pending_reviews(user):
     query = Q(pk__in=[])
     if has_role(user, REVIEWER) and user.firm_id is not None:
         query = Q(firm_id=user.firm_id, kind=ReviewEvent.CONFLICT)
-    if has_role(user, LAWYER):
+    if is_lawyer(user):
         query = query | Q(kind=ReviewEvent.FILE_CASE, responsible_lawyer=user)
     return (
         ReviewEvent.objects.filter(query, status=ReviewEvent.PENDING)
@@ -604,6 +605,9 @@ def workbench(user) -> dict:
 
     extra = fulfillment_reminders(matters)
     pending_check.extend(extra["pending"])
+    from apps.practice.cards import card_reminders, pending_cards
+
+    pending_check.extend(card_reminders(matters))
     unclaimed = [_work_item(matter, "unclaimed") for matter in matters if matter.assignee_id is None and matter.status in OPEN_STATUSES]
     unclaimed.extend(extra["unclaimed"])
     reviews = list(_pending_reviews(user))
@@ -613,7 +617,8 @@ def workbench(user) -> dict:
         "pending_review": [
             {"id": review.id, "title": review.summary, "kind": "pending_review", "matter_id": review.matter_id}
             for review in reviews
-        ],
+        ]
+        + pending_cards(user),
         "unclaimed": unclaimed,
     }
 

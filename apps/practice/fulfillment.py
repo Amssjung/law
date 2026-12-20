@@ -809,6 +809,9 @@ def restart_matter(user, matter_id: int, payload: dict):
         authorization_basis=basis,
         created_by=user,
     )
+    from apps.practice.cards import mark_matter_cards_changed
+
+    mark_matter_cards_changed(matter)
     record_audit(user, "matter.restart", "重启案件并关联旧卷", target_type="matter", target_id=new_matter.id)
     return 201, "", {
         "matter": body,

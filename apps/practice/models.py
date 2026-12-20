@@ -388,6 +388,8 @@ class WorkTask(models.Model):
     VERIFY = "verify"
     HANDOVER = "handover"
     PERFORMANCE = "performance"
+    CARD_REVIEW = "card_review"
+    CARD_FOLLOWUP = "card_followup"
     OPEN = "open"
     DONE = "done"
 
@@ -954,6 +956,85 @@ class MatterRestart(models.Model):
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
         related_name="matter_restarts",
+    )
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["id"]
+
+
+class CaseCard(models.Model):
+    DRAFT = "draft"
+    PENDING = "pending_review"
+    PUBLISHED = "published"
+    WITHDRAWN = "withdrawn"
+    NEEDS_REVIEW = "needs_review"
+
+    firm = models.ForeignKey(LawFirm, on_delete=models.PROTECT, related_name="case_cards")
+    matter = models.ForeignKey(PotentialMatter, on_delete=models.CASCADE, related_name="case_cards")
+    issue_title = models.CharField(max_length=200)
+    title = models.CharField(max_length=200)
+    status = models.CharField(max_length=32, default=DRAFT)
+    reuse_allowed = models.BooleanField(default=False)
+    identity_checked = models.BooleanField(default=False)
+    deidentified = models.BooleanField(default=False)
+    visible_team = models.ForeignKey(
+        Team,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="visible_case_cards",
+    )
+    purpose = models.CharField(max_length=50, blank=True, default="")
+    valid_until = models.DateField(null=True, blank=True)
+    jurisdiction = models.CharField(max_length=80, blank=True, default="")
+    rule_version = models.CharField(max_length=80, blank=True, default="")
+    stance = models.CharField(max_length=80, blank=True, default="")
+    procedure_stage = models.CharField(max_length=80, blank=True, default="")
+    background = models.TextField(blank=True, default="")
+    facts_and_evidence = models.TextField(blank=True, default="")
+    approaches_and_result = models.TextField(blank=True, default="")
+    lawyer_review = models.TextField(blank=True, default="")
+    cannot_copy = models.TextField(blank=True, default="")
+    suggested_questions = models.JSONField(default=list, blank=True)
+    version = models.PositiveIntegerField(default=1)
+    record_version = models.PositiveIntegerField(default=1)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="created_case_cards",
+    )
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="reviewed_case_cards",
+    )
+    published_at = models.DateTimeField(null=True, blank=True)
+    withdrawn_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["id"]
+
+
+class CaseCardAdoption(models.Model):
+    card = models.ForeignKey(CaseCard, on_delete=models.PROTECT, related_name="adoptions")
+    card_version = models.PositiveIntegerField()
+    matter = models.ForeignKey(PotentialMatter, on_delete=models.CASCADE, related_name="card_adoptions")
+    question = models.CharField(max_length=300)
+    task = models.ForeignKey(
+        WorkTask,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="card_adoptions",
+    )
+    adopted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="card_adoptions",
     )
     created_at = models.DateTimeField(default=timezone.now)
 
