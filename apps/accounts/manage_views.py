@@ -3,14 +3,16 @@ from functools import wraps
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import Group
+from django.core.exceptions import ValidationError
+from django.db import transaction
 from django.shortcuts import redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from apps.accounts.audit import record_audit
-from apps.accounts.models import AuditEvent, Device, Team, TeamMembership, User
+from apps.accounts.models import AuditEvent, Device, LawFirm, Team, TeamMembership, User
 from apps.accounts.roles import ADMIN, ASSIGNABLE_ROLES
-from apps.accounts.session import revoke_device_sessions
+from apps.accounts.session import revoke_device_sessions, revoke_user_sessions
 from apps.practice.access import DEVICE_KEY_RE
 from apps.practice.models import PartyAlias
 
@@ -43,8 +45,107 @@ def _context(request, **extra):
 
 
 @manage_only
+def members(request):
+    return render(request, "manage/members.html", _context(request))
+
+
+@manage_only
+@require_POST
+def member_create(request):
+    username = str(request.POST.get("username", "")).strip()
+    display_name = str(request.POST.get("display_name", "")).strip()
+    password = str(request.POST.get("password", ""))
+    role_name = str(request.POST.get("role", "")).strip()
+    error = None
+    if not username or len(username) > 150:
+        error = "请填写成员账号"
+    elif User.objects.filter(username=username).exists():
+        error = "这个账号已经存在"
+    elif not password:
+        error = "请填写初始密码"
+    elif role_name and role_name not in ASSIGNABLE_ROLES:
+        error = "只能分配既定角色"
+    if error:
+        return render(request, "manage/members.html", _context(request, error=error), status=400)
+    member = User.objects.create_user(username=username, password=password)
+    member.firm_id = request.user.firm_id
+    member.display_name = display_name[:100]
+    member.is_staff = False
+    member.is_superuser = False
+    member.save(update_fields=["firm", "display_name", "is_staff", "is_superuser"])
+    if role_name:
+        group, _created = Group.objects.get_or_create(name=role_name)
+        member.groups.add(group)
+    record_audit(request.user, "member.create", "登记成员")
+    messages.success(request, "已登记成员")
+    return redirect("manage-members")
+
+
+def _lock_firm_admin(user):
+    # Serialize account and role changes under the same firm lock.
+    LawFirm.objects.select_for_update().get(pk=user.firm_id)
+    return User.objects.filter(pk=user.pk, firm_id=user.firm_id, is_active=True, groups__name=ADMIN).exists()
+
+
+def _last_admin(member):
+    return member.is_active and member.groups.filter(name=ADMIN).exists() and not User.objects.filter(
+        firm_id=member.firm_id, groups__name=ADMIN, is_active=True,
+    ).exclude(pk=member.pk).exists()
+
+
+@manage_only
+@require_POST
+@transaction.atomic
+def member_toggle(request, user_id: int):
+    if not _lock_firm_admin(request.user):
+        return render(request, "manage/forbidden.html", status=403)
+    member = User.objects.filter(pk=user_id, firm_id=request.user.firm_id).first()
+    if member is None:
+        return render(request, "manage/members.html", _context(request, error="没有这位成员"), status=404)
+    enable = request.POST.get("action") == "enable"
+    if not enable:
+        if member.id == request.user.id:
+            return render(request, "manage/members.html", _context(request, error="不能停用当前登录的管理员"), status=400)
+        if _last_admin(member):
+            return render(request, "manage/members.html", _context(request, error="至少保留一名启用的管理员"), status=400)
+        member.is_active = False
+        member.save(update_fields=["is_active"])
+        revoke_user_sessions(member)
+        record_audit(request.user, "member.disable", "停用账号")
+        messages.success(request, "已停用账号")
+    else:
+        member.is_active = True
+        member.save(update_fields=["is_active"])
+        record_audit(request.user, "member.enable", "启用账号")
+        messages.success(request, "已启用账号")
+    return redirect("manage-members")
+
+
+@manage_only
 def teams(request):
     return render(request, "manage/teams.html", _context(request))
+
+
+@manage_only
+@require_POST
+@transaction.atomic
+def team_create(request):
+    if not _lock_firm_admin(request.user):
+        return render(request, "manage/forbidden.html", status=403)
+    team = Team(
+        firm_id=request.user.firm_id,
+        name=request.POST.get("name", "").strip(),
+        slug=request.POST.get("slug", "").strip(),
+    )
+    try:
+        team.full_clean()
+    except ValidationError:
+        return render(request, "manage/teams.html", _context(
+            request, error="请填写团队名称和本所唯一的团队标识，仅使用字母、数字、短横线或下划线",
+        ), status=400)
+    team.save()
+    record_audit(request.user, "team.create", "创建团队", target_type="team", target_id=team.id)
+    return redirect("manage-teams")
 
 
 @manage_only
@@ -72,22 +173,18 @@ def roles(request):
 
 @manage_only
 @require_POST
+@transaction.atomic
 def role_change(request):
+    if not _lock_firm_admin(request.user):
+        return render(request, "manage/forbidden.html", status=403)
     member = User.objects.filter(pk=request.POST.get("user_id"), firm_id=request.user.firm_id).first()
     role_name = request.POST.get("role", "")
     if member is None or role_name not in ASSIGNABLE_ROLES:
         return render(request, "manage/roles.html", _context(request, error="只能调整本所的既定角色"), status=400)
     group, _created = Group.objects.get_or_create(name=role_name)
     if request.POST.get("action") == "remove":
-        if role_name == ADMIN:
-            others = User.objects.filter(firm_id=request.user.firm_id, groups__name=ADMIN).exclude(pk=member.pk)
-            if not others.exists():
-                return render(
-                    request,
-                    "manage/roles.html",
-                    _context(request, error="至少保留一名管理员"),
-                    status=400,
-                )
+        if role_name == ADMIN and _last_admin(member):
+            return render(request, "manage/roles.html", _context(request, error="至少保留一名启用的管理员"), status=400)
         member.groups.remove(group)
         record_audit(request.user, "role.remove", "调整角色")
         messages.success(request, "已移除角色")

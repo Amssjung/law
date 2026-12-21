@@ -11,6 +11,7 @@ import {
   importBlockReason,
   intakeBody,
   lockedDesk,
+  deskFailure,
   lostReceiptMessage,
   negotiationAuthorizesSigning,
   planCanBeConfirmed,
@@ -43,10 +44,19 @@ import {
 
 describe("desk session", () => {
   it("clears the case when the screen locks", () => {
-    const locked = lockedDesk();
-    expect(locked.token).toBe("");
-    expect(locked.notes).toBe("");
-    expect(locked.matters).toEqual([]);
+    const health = { status: "ok", database: "ok", service_version: "0.1.0" };
+    const locked = lockedDesk("https://firm.example", health, "已锁屏");
+    expect(locked).toEqual({ base: "https://firm.example", health, message: "已锁屏" });
+  });
+
+  it("prioritizes a revoked session over a partial refresh failure", () => {
+    const ok = { ok: true, status: 200, body: {} };
+    const offline = { ok: false, status: 0, body: {} };
+    const revoked = { ok: false, status: 401, body: {} };
+    expect(deskFailure([ok, offline, revoked])).toBe(revoked);
+    expect(deskFailure([ok, revoked, ok])).toBe(revoked);
+    expect(deskFailure([ok, ok, offline])).toBe(offline);
+    expect(deskFailure([ok, ok, ok])).toBeUndefined();
   });
 
   it("keeps a device identifier and does not invent a second one", () => {

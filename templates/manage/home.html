@@ -14,10 +14,12 @@
     <dl>
       <div><dt>服务版本</dt><dd>{{ service_version }}</dd></div>
       <div><dt>环境</dt><dd>{{ app_env }}</dd></div>
+      <div><dt>数据库</dt><dd>{{ database }}</dd></div>
       <div><dt>模型后端</dt><dd>{{ model_backend }}</dd></div>
+      <div><dt>最近备份</dt><dd>{% if backup.available %}{{ backup.created_at }} · {{ backup.detail }}{% else %}{{ backup.detail }}{% endif %}</dd></div>
     </dl>
     {% include "manage/nav.html" %}
-    <p class="note">此页只显示服务状态，不展示案卷正文。</p>
+    <p class="note">此页只显示服务和备份状态，不展示案卷正文。</p>
     <form method="post" action="{% url 'manage-logout' %}">
       {% csrf_token %}
       <button type="submit">退出</button>

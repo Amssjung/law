@@ -49,6 +49,12 @@ MODEL_BACKEND = os.environ.get("MODEL_BACKEND", "off").strip().lower() or "off"
 if MODEL_BACKEND not in {"off", "fixture", "ollama"}:
     raise ImproperlyConfigured("MODEL_BACKEND must be off, fixture, or ollama")
 
+backup_path = Path(os.environ.get("BACKUP_ROOT", "./backups").strip() or "./backups")
+if not backup_path.is_absolute():
+    backup_path = BASE_DIR / backup_path
+BACKUP_ROOT = backup_path.resolve()
+
+
 ALLOW_EXTERNAL_TRANSFER = env_bool("ALLOW_EXTERNAL_TRANSFER", default=False)
 HEARING_DEFAULT_MODE = os.environ.get("HEARING_DEFAULT_MODE", "disabled").strip() or "disabled"
 OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
@@ -128,6 +134,25 @@ if DEBUG:
         "http://127.0.0.1:8000",
         "http://localhost:8000",
     ]
+else:
+    CSRF_TRUSTED_ORIGINS = [
+        origin.strip()
+        for origin in os.environ.get("DJANGO_CSRF_TRUSTED_ORIGINS", "").split(",")
+        if origin.strip()
+    ]
+
+if APP_ENV == "production":
+    if DEBUG:
+        raise ImproperlyConfigured("production refuses DJANGO_DEBUG")
+    if MODEL_BACKEND == "fixture":
+        raise ImproperlyConfigured("production refuses MODEL_BACKEND=fixture")
+    if ALLOW_EXTERNAL_TRANSFER:
+        raise ImproperlyConfigured("production refuses ALLOW_EXTERNAL_TRANSFER")
+    if os.environ.get("DEMO_USER_PASSWORD", "").strip():
+        raise ImproperlyConfigured("production refuses DEMO_USER_PASSWORD")
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
 
 CHANNEL_LAYERS = {
     "default": {"BACKEND": "channels.layers.InMemoryChannelLayer"},

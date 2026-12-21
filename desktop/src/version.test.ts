@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { CLIENT_VERSION, DEV_LOOPBACK_SERVICE_URL, isAllowedServiceUrl } from "./version";
 
 describe("desktop service address", () => {
-  it("matches the M0 client version", () => {
-    expect(CLIENT_VERSION).toBe("0.1.0");
+  it("matches the desktop package version", async () => {
+    expect(CLIENT_VERSION).toBe((await import("../package.json")).version);
   });
 
   it("allows a configured server in a development build", () => {

@@ -1,4 +1,6 @@
-export const CLIENT_VERSION = "0.1.0";
+import { version } from "../src-tauri/tauri.conf.json";
+
+export const CLIENT_VERSION = version;
 export const SERVICE_URL_STORAGE_KEY = "lawfirm.serviceUrl";
 export const DEV_LOOPBACK_SERVICE_URL = "http://127.0.0.1:8000";
 

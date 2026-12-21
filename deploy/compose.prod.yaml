@@ -1,23 +1,89 @@
-# M0 sample only. M7 replaces this with the pinned firm deployment.
+# Firm private deployment. Debug and seed_demo stay off.
 # Do not put database passwords, model endpoints, or signing keys in this file.
-# Debug and seed_demo stay off. One firm runs one copy of this stack.
+# One firm runs one copy of this stack. Database and files stay on named volumes.
+
+name: law-firm
 
 services:
+  gateway:
+    image: docker.m.daocloud.io/library/nginx@sha256:552e7481ca93ffccd046aa658dbbed22caefbc09c66fa7cd247cbb90b8a5c609
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "${LAW_BIND_ADDRESS:-127.0.0.1}:${LAW_HTTPS_PORT:-8443}:8443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${LAW_CERT_DIR:-./certs}:/etc/nginx/certs:ro
+    restart: unless-stopped
+
   app:
-    image: law-firm-agent-app:unreleased
+    image: ${LAW_APP_IMAGE:-law-firm-agent-app:0.1.0-m7a.1}
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    env_file:
+      - ${LAW_ENV_FILE:-.env.prod}
     environment:
       APP_ENV: production
       DJANGO_DEBUG: "0"
-      MODEL_BACKEND: ollama
       ALLOW_EXTERNAL_TRANSFER: "0"
       HEARING_DEFAULT_MODE: disabled
+      DB_HOST: db
+      DB_PORT: "5432"
+      PRIVATE_MEDIA_ROOT: /data/private
+      BACKUP_ROOT: /data/backups
+    volumes:
+      - law_prod_private:/data/private
+      - law_prod_backups:/data/backups
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,http.client; c=http.client.HTTPConnection('127.0.0.1',8000,timeout=3); c.request('GET','/health/',headers={'Host':os.environ['DJANGO_ALLOWED_HOSTS'].split(',')[0]}); assert c.getresponse().status==200"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
     restart: unless-stopped
 
   worker:
-    image: law-firm-agent-app:unreleased
-    command: python manage.py run_worker
+    image: ${LAW_APP_IMAGE:-law-firm-agent-app:0.1.0-m7a.1}
+    command: ["worker"]
+    env_file:
+      - ${LAW_ENV_FILE:-.env.prod}
+    environment:
+      APP_ENV: production
+      DJANGO_DEBUG: "0"
+      ALLOW_EXTERNAL_TRANSFER: "0"
+      HEARING_DEFAULT_MODE: disabled
+      DB_HOST: db
+      DB_PORT: "5432"
+      PRIVATE_MEDIA_ROOT: /data/private
+      BACKUP_ROOT: /data/backups
+    volumes:
+      - law_prod_private:/data/private
+      - law_prod_backups:/data/backups
+    depends_on:
+      app:
+        condition: service_healthy
     restart: unless-stopped
 
   db:
     image: docker.m.daocloud.io/library/postgres@sha256:d37cf83f425854e3332fe14def56d7f1562ee512fe7b7888b9754e3b62d32a85
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - law_prod_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
     restart: unless-stopped
+
+volumes:
+  law_prod_pg:
+  law_prod_private:
+  law_prod_backups:

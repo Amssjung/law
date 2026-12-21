@@ -1,5 +1,9 @@
 .env
 .env.test
+.env.prod
+deploy/.env.prod
+deploy/.env.restore
+deploy/certs/
 .venv/
 var/
 staticfiles/

@@ -29,7 +29,7 @@ class DeviceSessionAuthentication(BaseAuthentication):
             .filter(token_hash=hash_token(raw), revoked_at__isnull=True)
             .first()
         )
-        if session is None or not session.device.enabled:
+        if session is None or not session.device.enabled or not session.user.is_active:
             raise AuthenticationFailed("设备已停用或会话无效")
         return (session.user, session)
 

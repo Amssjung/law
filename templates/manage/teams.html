@@ -12,6 +12,14 @@
     <p class="eyebrow">Web 管理端</p>
     <h1>团队</h1>
     {% include "manage/nav.html" %}
+    <form method="post" action="{% url 'manage-team-create' %}">
+      {% csrf_token %}
+      <label for="name">团队名称</label>
+      <input id="name" name="name" maxlength="100" required>
+      <label for="slug">团队标识（字母、数字、短横线或下划线）</label>
+      <input id="slug" name="slug" maxlength="50" pattern="[A-Za-z0-9_\-]+" required>
+      <button type="submit">创建团队</button>
+    </form>
     <form method="post" action="{% url 'manage-team-member' %}">
       {% csrf_token %}
       <input type="hidden" name="action" value="add">

@@ -7,6 +7,8 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
+from apps.core.backup import latest_backup_status
+
 from config.version import (
     API_VERSION,
     MIN_CLIENT_VERSION,
@@ -87,6 +89,14 @@ def manage_home(request):
     allowed = request.user.groups.filter(name=MANAGE_GROUP).exists()
     template = "manage/home.html" if allowed else "manage/forbidden.html"
     status = 200 if allowed else 403
+    database = "ok"
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+            cursor.fetchone()
+    except Exception:
+        database = "unavailable"
+    backup = latest_backup_status()
     return _no_store(
         render(
             request,
@@ -95,6 +105,8 @@ def manage_home(request):
                 "service_version": SERVICE_VERSION,
                 "app_env": settings.APP_ENV,
                 "model_backend": settings.MODEL_BACKEND,
+                "database": database,
+                "backup": backup,
             },
             status=status,
         )

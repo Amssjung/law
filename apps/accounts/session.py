@@ -41,3 +41,12 @@ def revoke_device_sessions(device: Device) -> None:
     from apps.practice.hearing import revoke_hearing_device
 
     revoke_hearing_device(device.pk)
+
+
+def revoke_user_sessions(user) -> None:
+    devices = list(Device.objects.filter(user=user))
+    DeviceSession.objects.filter(user=user, revoked_at__isnull=True).update(revoked_at=timezone.now())
+    from apps.practice.hearing import revoke_hearing_device
+
+    for device in devices:
+        revoke_hearing_device(device.pk)

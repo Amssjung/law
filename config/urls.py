@@ -21,7 +21,11 @@ urlpatterns = [
         name="manage-logout",
     ),
     path("manage/", views.manage_home, name="manage-home"),
+    path("manage/members/", manage_views.members, name="manage-members"),
+    path("manage/members/create/", manage_views.member_create, name="manage-member-create"),
+    path("manage/members/<int:user_id>/", manage_views.member_toggle, name="manage-member-toggle"),
     path("manage/teams/", manage_views.teams, name="manage-teams"),
+    path("manage/teams/create/", manage_views.team_create, name="manage-team-create"),
     path("manage/teams/members/", manage_views.team_member, name="manage-team-member"),
     path("manage/roles/", manage_views.roles, name="manage-roles"),
     path("manage/roles/change/", manage_views.role_change, name="manage-role-change"),
@@ -41,3 +45,10 @@ if settings.DEBUG:
     from django.contrib.staticfiles.urls import staticfiles_urlpatterns
 
     urlpatterns += staticfiles_urlpatterns()
+else:
+    from django.urls import re_path
+    from django.views.static import serve
+
+    urlpatterns += [
+        re_path(r"^static/(?P<path>.*)$", serve, {"document_root": settings.STATIC_ROOT}),
+    ]

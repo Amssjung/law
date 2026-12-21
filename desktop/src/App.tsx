@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useState } from "react";
-import { apiRequest, detailOf } from "@/api";
+import { useRef, useState } from "react";
+import { apiRequest, checkService, detailOf, type Health } from "@/api";
 import { AgentPanel } from "@/agent";
 import { ArchiveLibrary, CardReviewQueue, CardsPanel } from "@/cards";
 import { FulfillmentPanel } from "@/fulfillment";
@@ -8,6 +8,7 @@ import { HearingPanel } from "@/hearing";
 import { MaterialsPanel } from "@/materials";
 import {
   DESK_RELOAD_PATHS,
+  deskFailure,
   deviceKey,
   filingButtonLabel,
   filingResultMessage,
@@ -20,12 +21,6 @@ import {
   withdrawButtonLabel,
 } from "@/desk";
 import { CLIENT_VERSION, DEV_LOOPBACK_SERVICE_URL, SERVICE_URL_STORAGE_KEY } from "@/version";
-
-type Health = {
-  status: string;
-  database: string;
-  service_version: string;
-};
 
 type Profile = {
   display_name: string;
@@ -123,19 +118,36 @@ function errorText(caught: unknown): string {
   if (typeof caught === "string" && caught.trim()) {
     return caught;
   }
-  return "未连接";
+  if (caught instanceof Error && caught.constructor === Error) return caught.message;
+  return "无法连接或验证服务，请检查地址、网络和证书后重试";
 }
 
 export default function App() {
+  const [session, setSession] = useState(() => ({ id: 0, ...lockedDesk() }));
+  // Remount all case panels and drafts. Late responses cannot update the next user's desk.
+  return <DesktopSession key={session.id} initial={session} onLock={(next) => {
+    setSession((current) => current.id === session.id ? { id: current.id + 1, ...next } : current);
+  }} />;
+}
+
+type Connection = ReturnType<typeof lockedDesk>;
+
+function DesktopSession({ initial, onLock }: { initial: Connection; onLock: (next: Connection) => void }) {
   const [serviceUrl, setServiceUrl] = useState(initialServiceUrl);
-  const [base, setBase] = useState("");
-  const [health, setHealth] = useState<Health | null>(null);
+  const [base, setBase] = useState(initial.base);
+  const [health, setHealth] = useState<Health | null>(initial.health);
+  const [connecting, setConnecting] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
   const [device] = useState(() => deviceKey(window.localStorage));
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [token, setToken] = useState("");
   const [profile, setProfile] = useState<Profile | null>(null);
-  const [error, setError] = useState("尚未连接");
+  const [error, setError] = useState(initial.message);
+  const [refreshError, setRefreshError] = useState("");
+  const refreshId = useRef(0);
+  const [submittingIntake, setSubmittingIntake] = useState(false);
+  const [checkReceipt, setCheckReceipt] = useState(false);
   const [notice, setNotice] = useState("");
   const [panel, setPanel] = useState<"workbench" | "intake" | "review">("workbench");
   const [cardRefresh, setCardRefresh] = useState(0);
@@ -155,70 +167,72 @@ export default function App() {
   const [basis, setBasis] = useState("");
 
   function updateServiceUrl(value: string) {
+    setBase("");
+    setHealth(null);
+    setPassword("");
+    setError("");
     setServiceUrl(value);
     window.localStorage.setItem(SERVICE_URL_STORAGE_KEY, value);
   }
 
-  function clearCase() {
-    const cleared = lockedDesk();
-    setToken(cleared.token);
-    setNotes(cleared.notes);
-    setMatters([]);
-    setReviews([]);
-    setWorkbench(null);
-    setSelectedId(null);
-    setProfile(null);
-    setNotice("");
-  }
-
   async function connect() {
+    if (token || connecting || signingIn) return;
+    setBase("");
+    setHealth(null);
+    setPassword("");
     setError("");
     if (!serviceUrl.trim()) {
-      setHealth(null);
       setError("请填写服务地址");
       return;
     }
+    setConnecting(true);
     try {
       const nextBase = await invoke<string>("allow_service_url", { url: serviceUrl });
-      const healthResponse = await fetch(`${nextBase}/health/`, { cache: "no-store" });
-      if (!healthResponse.ok) {
-        throw new Error("健康检查没有通过");
-      }
+      const nextHealth = await checkService(nextBase);
       setBase(nextBase);
-      setHealth((await healthResponse.json()) as Health);
+      setHealth(nextHealth);
       setError("");
     } catch (caught) {
-      setHealth(null);
-      setBase("");
       setError(errorText(caught));
+    } finally {
+      setConnecting(false);
     }
   }
 
   async function refresh(nextBase: string, nextToken: string) {
+    const requestId = ++refreshId.current;
     const [desk, matterList, reviewList] = await Promise.all(
-      DESK_RELOAD_PATHS.map((path) => apiRequest(nextBase, path, nextToken)),
+      DESK_RELOAD_PATHS.map((path) => apiRequest(nextBase, path, nextToken, { signal: AbortSignal.timeout(12000) })),
     );
-    if (!desk.ok) {
-      setError(detailOf(desk.body));
-      if (desk.status === 401) {
-        clearCase();
-      }
+    const failure = deskFailure([desk, matterList, reviewList]);
+    if (failure?.status === 401) {
+      onLock(lockedDesk(nextBase, health, detailOf(failure.body)));
       return;
     }
-    setWorkbench(desk.body as unknown as Workbench);
-    setMatters((matterList.body.results as Matter[]) ?? []);
-    setReviews((reviewList.body.results as Review[]) ?? []);
+    if (requestId !== refreshId.current) return;
+    setRefreshError(failure ? detailOf(failure.body) : "");
+    if (matterList.ok && Array.isArray(matterList.body.results) && checkReceipt) {
+      setCheckReceipt(false);
+      setError("");
+      setNotice("已刷新，请核对接谈列表，避免重复登记。");
+    }
+    setWorkbench(desk.ok ? desk.body as unknown as Workbench : null);
+    setMatters(matterList.ok && Array.isArray(matterList.body.results) ? matterList.body.results : []);
+    setReviews(reviewList.ok && Array.isArray(reviewList.body.results) ? reviewList.body.results : []);
   }
 
   async function login() {
-    if (!base) {
+    if (signingIn) return;
+    if (!base || !health || connecting) {
       setError("请先连接本所服务");
       return;
     }
+    setSigningIn(true);
     const result = await apiRequest(base, "/api/v1/auth/login/", "", {
       method: "POST",
       body: JSON.stringify({ username, password, device_key: device }),
     });
+    setSigningIn(false);
     setPassword("");
     if (!result.ok || typeof result.body.token !== "string") {
       setError(detailOf(result.body));
@@ -235,12 +249,11 @@ export default function App() {
     await refresh(base, nextToken);
   }
 
-  async function lock() {
+  function lock() {
+    onLock(lockedDesk(base, health, "已锁屏，请重新验证"));
     if (base && token) {
-      await apiRequest(base, "/api/v1/auth/lock/", token, { method: "POST" });
+      void apiRequest(base, "/api/v1/auth/lock/", token, { method: "POST" });
     }
-    clearCase();
-    setError("已锁屏，请重新验证");
   }
 
   function showPanel(next: "workbench" | "intake" | "review") {
@@ -251,6 +264,8 @@ export default function App() {
   }
 
   async function createMatter() {
+    if (submittingIntake || checkReceipt) return;
+    setSubmittingIntake(true);
     const result = await apiRequest(base, "/api/v1/matters/", token, {
       method: "POST",
       body: JSON.stringify(
@@ -263,7 +278,9 @@ export default function App() {
         }),
       ),
     });
+    setSubmittingIntake(false);
     if (!result.ok) {
+      setCheckReceipt(result.status === 0);
       setNotice("");
       setError(detailOf(result.body));
       return;
@@ -383,6 +400,7 @@ export default function App() {
         <input
           className="rounded-lg border border-stone-300 bg-white px-3 py-2 text-stone-900"
           value={serviceUrl}
+          disabled={connecting || signingIn || !!token}
           placeholder="https://firm.example"
           autoCapitalize="off"
           autoCorrect="off"
@@ -397,9 +415,11 @@ export default function App() {
         className="w-fit rounded-lg bg-stone-800 px-4 py-2 text-stone-50"
         type="button"
         onClick={() => void connect()}
+        disabled={connecting || signingIn || !!token}
       >
-        连接本所服务
+        {connecting ? "正在检查服务与版本…" : "连接本所服务"}
       </button>
+      {token ? <p className="text-sm text-stone-500">如需切换服务，请先锁屏。</p> : null}
       {health ? (
         <dl className="grid grid-cols-[8rem_1fr] gap-2 rounded-xl border border-stone-300 bg-white p-4">
           <dt>服务版本</dt>
@@ -431,7 +451,7 @@ export default function App() {
               onChange={(event) => setPassword(event.target.value)}
             />
           </label>
-          <button className="w-fit rounded-lg bg-stone-800 px-4 py-2 text-stone-50" type="button" onClick={() => void login()}>
+          <button className="w-fit rounded-lg bg-stone-800 px-4 py-2 text-stone-50" type="button" disabled={signingIn} onClick={() => void login()}>
             进入工作台
           </button>
         </section>
@@ -511,7 +531,7 @@ export default function App() {
                 紧急日期
                 <input className="rounded-lg border border-stone-300 px-3 py-2" type="date" value={urgentDate} onChange={(event) => setUrgentDate(event.target.value)} />
               </label>
-              <button className="w-fit rounded-lg bg-stone-800 px-4 py-2 text-stone-50" type="button" onClick={() => void createMatter()}>
+              <button className="w-fit rounded-lg bg-stone-800 px-4 py-2 text-stone-50" type="button" disabled={submittingIntake || checkReceipt} onClick={() => void createMatter()}>
                 登记接谈
               </button>
               <ul className="flex flex-col gap-2">
@@ -670,6 +690,7 @@ export default function App() {
         </section>
       ) : null}
       {notice ? <p className="text-stone-800">{notice}</p> : null}
+      {refreshError ? <p className="text-red-800">{refreshError}</p> : null}
       {error ? <p className="text-red-800">{error}</p> : null}
       {!token ? <p className="text-sm text-stone-500">锁屏和退出后，这台电脑不保留案情。</p> : null}
     </main>

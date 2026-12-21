@@ -1,13 +1,14 @@
+import type { ApiResult, Health } from "./api";
+
 export const DEVICE_KEY_STORAGE = "lawfirm.deviceKey";
 
-export type DeskContent = {
-  token: string;
-  notes: string;
-  matters: unknown[];
-};
+// Only the checked connection may survive a session change.
+export function lockedDesk(base = "", health: Health | null = null, message = "尚未连接") {
+  return { base, health, message };
+}
 
-export function lockedDesk(): DeskContent {
-  return { token: "", notes: "", matters: [] };
+export function deskFailure(results: ApiResult[]) {
+  return results.find((result) => result.status === 401) ?? results.find((result) => !result.ok);
 }
 
 export const DESK_RELOAD_PATHS = ["/api/v1/workbench/", "/api/v1/matters/", "/api/v1/reviews/"] as const;

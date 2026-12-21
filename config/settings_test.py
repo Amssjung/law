@@ -48,3 +48,5 @@ from config.settings import *  # noqa: E402,F403
 
 _test_media = tempfile.TemporaryDirectory(prefix="law-test-media-")
 PRIVATE_MEDIA_ROOT = Path(_test_media.name)
+_test_backups = tempfile.TemporaryDirectory(prefix="law-test-backups-")
+BACKUP_ROOT = Path(_test_backups.name)

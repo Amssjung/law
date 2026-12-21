@@ -1,7 +1,7 @@
 {
   "name": "desktop",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "test": "vitest run",
     "tauri": "tauri",
-    "tauri:release": "tauri build --config src-tauri/tauri.release.json"
+    "tauri:release": "tauri build --config src-tauri/tauri.release.json",
+    "tauri:offline": "tauri build --config src-tauri/tauri.release.json --config src-tauri/tauri.offline.json"
   },
   "dependencies": {
     "@base-ui/react": "1.9.0",
