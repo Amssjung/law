@@ -109,12 +109,21 @@ class FulfillmentDesktopTests(TransactionTestCase):
                 checks.nth(i).check()
             field("结束原因").fill("委托阶段届满")
             field("截至移交日的已知结果").fill("和解款已收齐")
-            button("批准结案").click()
+            # 结案会触发履行面板重读。先确认本端已读到空草稿，再模拟对端保存。
+            with page.expect_response(lambda r: r.url.endswith(f"/matters/{host.matter_id}/standing/")
+                                      and r.request.method == "GET") as refreshed:
+                button("批准结案").click()
+            self.assertIsNone(refreshed.value.json()["archive"])
             visible("结束原因 · 委托阶段届满")
+            expect(button("整理归档目录")).to_be_enabled()
+            expect(field("归档摘要")).to_have_value("")
             print("暂缓范围、联系人和日期独立，拟接手人及空白签收未消除提醒，五项逐项确认后方可结案")
 
             database_call(lambda: host.post("archive", {"summary": "他人初稿", "missing_items": ["签章页"]}))
-            button("整理归档目录").click()
+            with page.expect_response(lambda r: r.url.endswith(f"/matters/{host.matter_id}/archive/")
+                                      and r.request.method == "POST") as conflict:
+                button("整理归档目录").click()
+            self.assertEqual(conflict.value.status, 409)
             visible("归档草稿已变化，请刷新后重新核对")
             button("刷新履行记录").click()
             expect(field("归档摘要")).to_have_value("他人初稿")

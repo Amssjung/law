@@ -1,11 +1,19 @@
+import hashlib
 import json
+import shutil
 import tempfile
+import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import timedelta
 from io import StringIO
 from pathlib import Path
 from threading import Barrier
 from unittest.mock import patch
+
+import psycopg
+from psycopg import sql
 
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
@@ -132,10 +140,66 @@ class M7ManageTests(TestCase):
         self.assertEqual(hidden.json()["detail"], "没有可查看的记录")
 
 
+@contextmanager
+def isolated_restore(source):
+    """Copy the backup to a separate root and restore into a fresh disposable database."""
+    original = connections["default"]
+    name = f"test_{uuid.uuid4().hex}_restore"
+    params = {**original.get_connection_params(), "dbname": "postgres"}
+    with tempfile.TemporaryDirectory(prefix="law-drill-") as folder, psycopg.connect(**params, autocommit=True) as admin:
+        copied = shutil.copytree(source, Path(folder) / "transfer")
+        root = Path(folder) / "private"
+        root.mkdir()
+        target = original.copy(alias="default")
+        target.settings_dict["NAME"] = name
+        admin.execute(sql.SQL("CREATE DATABASE {} TEMPLATE template0").format(sql.Identifier(name)))
+        try:
+            connections["default"] = target
+            with override_settings(PRIVATE_MEDIA_ROOT=root):
+                restore_backup(copied)
+                yield target, root
+        finally:
+            connections["default"] = original
+            target.close()
+            admin.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(name)))
+
+
+class M7PrivacyTests(TransactionTestCase):
+    def test_hearing_markers_in_full_restored_backup(self):
+        from tests.integration.test_m4_hearing import M4HearingTests, reset_live_sessions
+
+        scenario = M4HearingTests(methodName="test_six_permission_modes")
+        scenario.client = self.client
+        scenario.setUp()
+        self.addCleanup(reset_live_sessions)
+        scenario.test_six_permission_modes()
+        scenario.test_device_allowed_but_transfer_forbidden_creates_no_stream()
+        forbidden = [b"M4MARK-" + mode for mode in (b"DEVICE-OFF", b"COURT-ONLY", b"NO-FILE", b"NO-TRANSFER")]
+        forbidden += [hashlib.sha256(value).hexdigest().encode() for value in forbidden]
+        saved = create_backup("m7-privacy")
+        with isolated_restore(saved) as (database, root):
+            # Scan decoded rows, since byte searches in a compressed pg_dump give false negatives.
+            positive = False
+            with database.cursor() as cursor:
+                for table in database.introspection.table_names():
+                    cursor.execute(sql.SQL("SELECT row_to_json(t)::text FROM {} t").format(sql.Identifier(table)))
+                    for (text,) in cursor:
+                        positive |= "M4MARK-TEXT-KEEP" in text
+                        self.assertFalse(any(marker in text.encode() for marker in forbidden), table)
+            self.assertTrue(positive, "保留模式的阳性对照缺失")
+            for directory in (saved, root):
+                for path in directory.rglob("*"):
+                    if path.is_file():
+                        content = path.read_bytes()
+                        self.assertFalse(any(marker in content for marker in forbidden))
+
+
 class M7BackupTests(TransactionTestCase):
     def setUp(self):
         self.backup_root = tempfile.TemporaryDirectory(prefix="law-m7-backup-")
-        self.override = override_settings(BACKUP_ROOT=Path(self.backup_root.name))
+        # 恢复会留下待复核标记。每例使用独立材料根，避免改变后续案件的检索权限。
+        media = self.enterContext(tempfile.TemporaryDirectory(prefix="law-m7-media-"))
+        self.override = override_settings(BACKUP_ROOT=Path(self.backup_root.name), PRIVATE_MEDIA_ROOT=Path(media))
         self.override.enable()
         self.host = material_host(self)
 
@@ -183,6 +247,31 @@ class M7BackupTests(TransactionTestCase):
         card.save(update_fields=["status"])
         obligation.status = PerformanceObligation.OPEN
         obligation.save(update_fields=["status"])
+        from apps.accounts.models import AuditEvent
+        from apps.practice.cards import review_card
+        from apps.practice.fulfillment import write_off
+
+        start = time.monotonic()
+        with isolated_restore(backup_dir) as (_, root):
+            print(f"独立副本复制及空库恢复耗时 {time.monotonic() - start:.2f} 秒")
+            self.assertEqual(CaseCard.objects.get(pk=card.pk).status, CaseCard.WITHDRAWN)
+            recovered = PerformanceObligation.objects.get(pk=obligation.pk)
+            self.assertEqual(recovered.status, PerformanceObligation.WRITTEN_OFF)
+            self.assertEqual(recovered.voucher_material_id, material.pk)
+            self.assertEqual(recovered.written_off_by_id, lawyer.pk)
+            self.assertEqual(hashlib.sha256((root / material_path).read_bytes()).hexdigest(), material.sha256)
+            reviewer = User.objects.get(username="demo-reviewer")
+            self.assertEqual(review_card(reviewer, card.pk, {"record_version": card.record_version})[0], 409)
+            self.assertEqual(CaseCard.objects.get(pk=card.pk).status, CaseCard.WITHDRAWN)
+            audits = AuditEvent.objects.filter(action="performance.writeoff").count()
+            self.assertEqual(write_off(lawyer, recovered.pk, {"record_version": recovered.record_version})[0], 200)
+            self.assertEqual(AuditEvent.objects.filter(action="performance.writeoff").count(), audits)
+            original_version = recovered.record_version
+            recovered.refresh_from_db()
+            self.assertEqual(recovered.record_version, original_version)
+            self.assertEqual(recovered.status, PerformanceObligation.WRITTEN_OFF)
+        self.assertEqual(stored.read_bytes(), b"tampered")
+        self.assertEqual(CaseCard.objects.get(pk=card.pk).status, CaseCard.PUBLISHED)
         restore_backup(backup_dir)
         material.refresh_from_db()
         card.refresh_from_db()

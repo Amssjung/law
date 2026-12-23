@@ -1,0 +1,15 @@
+colorama==0.4.6
+flatbuffers==26.12.11
+numpy==2.5.5
+onnxruntime==1.32.0
+opencv-python==5.1.0.95
+packaging==26.4
+pillow==13.0.0
+protobuf==7.37.1
+pyclipper==1.4.0
+pypdfium2==5.16.0
+pyyaml==6.0.5
+rapidocr-onnxruntime==1.4.4
+shapely==2.2.0
+six==1.17.0
+tqdm==4.70.2

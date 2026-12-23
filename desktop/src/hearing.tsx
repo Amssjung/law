@@ -9,13 +9,33 @@ import {
 
 type MaterialOption = { id: number; original_name: string };
 
+type HearingSource = {
+  id: number; name: string; version: number; page: number; locator: string;
+  quote: string; offset: number; caution: boolean; template: boolean;
+};
+
+function Evidence({ rows }: { rows: HearingSource[] }) {
+  return <div className="grid min-w-0 gap-2">
+    {rows.map(item => <blockquote key={`${item.id}-${item.page}-${item.offset}`}
+      className="border-l-2 border-teal-700 bg-white px-3 py-2 text-sm">
+      <p className="break-words font-medium text-teal-900">{item.name} · 材料 #{item.id} 第 {item.version} 版 · {item.locator}</p>
+      {item.caution && <p className="text-amber-900">含否定或限制表述，请核对所指对象。</p>}
+      {item.template && <p className="text-amber-900">可能是模板，请核实是否实际使用。</p>}
+      <p className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words">{item.quote}</p>
+    </blockquote>)}
+  </div>;
+}
+
 type HearingPrompt = {
+  sources: HearingSource[];
+  retrieval_ms: number;
   headline: string;
   detail: string;
   citations: string[];
 };
 
 type HearingState = {
+  epoch: string | null;
   id: number;
   title: string;
   status: string;
@@ -146,17 +166,30 @@ function HearingDetail({ hearingId, base, token, lawyer, materials, onStatus, re
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
 
+  const [query, setQuery] = useState("");
+  const [found, setFound] = useState<HearingPrompt | null>(null);
+  const searchId = useRef(0);
+  const life = useRef(0);
+  const liveEpoch = useRef<string | null>(null);
+  const packKey = useRef("");
+  const scopeFields = { epoch: current?.epoch, record_version: current?.record_version };
   const transferAllowed = Boolean(current?.permission.allow_transfer);
   const analysisAllowed = Boolean(current?.permission.allow_analysis);
 
   const canInput = current?.status === "live" && current.permissions_confirmed &&
     Boolean(current.permission.allow_device && current.permission.allow_input);
-  const canReplay = canInput && transferAllowed;
   const canNote = canInput && Boolean(current.permission.allow_temporary || current.permission.allow_retention);
+  const canReplay = canNote && transferAllowed && Boolean(current?.epoch);
+  const canUpload = current?.permissions_confirmed && current.permission.allow_device &&
+    transferAllowed && Boolean(current.permission.allow_filing);
   const socketAllowed = transferAllowed && Boolean(current?.permission.allow_device) && current?.status !== "closed";
   const pollPermission = !socketAllowed && current?.status === "live";
 
   function clearTemporary() {
+    life.current++;
+    searchId.current++;
+    setQuery("");
+    setFound(null);
     setLocalNotes([]);
     setSpeaker("");
     setNote("");
@@ -178,7 +211,14 @@ function HearingDetail({ hearingId, base, token, lawyer, materials, onStatus, re
     }
     const next = result.body as unknown as HearingState;
     setCurrent(next);
-    if (version.current === next.record_version) return;
+    const nextPack = JSON.stringify(next.pack);
+    if (nextPack !== packKey.current) {
+      packKey.current = nextPack;
+      searchId.current++;
+      setFound(null);
+    }
+    if (version.current === next.record_version && liveEpoch.current === next.epoch) return;
+    liveEpoch.current = next.epoch;
     if (version.current !== null) clearTemporary();
     setError("");
     version.current = next.record_version;
@@ -197,8 +237,30 @@ function HearingDetail({ hearingId, base, token, lawyer, materials, onStatus, re
 
   useEffect(() => {
     void refresh();
-    return () => { latest.current++; };
+    return () => { latest.current++; life.current++; searchId.current++; };
   }, [base, token, hearingId]);
+
+  useEffect(() => {
+    if (!found) return;
+    const timer = window.setTimeout(() => setFound(null), 30000);
+    return () => window.clearTimeout(timer);
+  }, [found]);
+
+  useEffect(() => {
+    const leave = () => {
+      latest.current++;
+      clearTemporary();
+      setCurrent(null);
+      version.current = null;
+      setError("庭审连接已断开，临时内容已清除。请重新打开庭次。");
+    };
+    window.addEventListener("offline", leave);
+    window.addEventListener("pagehide", leave);
+    return () => {
+      window.removeEventListener("offline", leave);
+      window.removeEventListener("pagehide", leave);
+    };
+  }, []);
 
   useEffect(() => {
     if (!socketAllowed) {
@@ -212,9 +274,29 @@ function HearingDetail({ hearingId, base, token, lawyer, materials, onStatus, re
     socket.onopen = () => {
       socket.send(JSON.stringify({ type: "auth", token, client_version: CLIENT_VERSION }));
     };
-    socket.onmessage = () => {
-      if (!disposed) void refresh();
+    let lastSeen = Date.now();
+    socket.onmessage = (event) => {
+      if (disposed) return;
+      lastSeen = Date.now();
+      // 首次握手可能晚于 HTTP 检索。仅变更信号主动撤下结果，握手仍重读并比较许可与材料版本。
+      const type = JSON.parse(event.data).type;
+      if (type !== "checked" && type !== "ready") {
+        searchId.current++;
+        setFound(null);
+      }
+      void refresh();
     };
+    // 即使没有新发言，也要发现撤权、会话终止和材料换版。
+    const heartbeat = window.setInterval(() => {
+      if (Date.now() - lastSeen > 15000) {
+        latest.current++;
+        clearTemporary();
+        setCurrent(null);
+        version.current = null;
+        setError("庭审连接超时，临时内容已清除。请重新打开庭次。");
+        socket.close();
+      } else if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "check" }));
+    }, 5000);
     socket.onclose = (event) => {
       if (disposed) return;
       latest.current++;
@@ -229,6 +311,7 @@ function HearingDetail({ hearingId, base, token, lawyer, materials, onStatus, re
     };
     return () => {
       disposed = true;
+      window.clearInterval(heartbeat);
       socket.close();
     };
   }, [base, token, hearingId, socketAllowed, pollPermission]);
@@ -273,6 +356,37 @@ function HearingDetail({ hearingId, base, token, lawyer, materials, onStatus, re
     }
   }
 
+  async function checkBeforeSending() {
+    if (!current || !transferAllowed) return false;
+    const scope = life.current;
+    const result = await apiRequest(base, `/api/v1/hearings/${current.id}/`, token);
+    if (life.current !== scope) return false;
+    const next = result.body as unknown as HearingState;
+    if (!result.ok || next.record_version !== current.record_version || next.epoch !== current.epoch ||
+      !next.permissions_confirmed || !next.permission?.allow_device || !next.permission.allow_transfer) {
+      clearTemporary();
+      setCurrent(null);
+      await refresh();
+      setError("庭次或许可已变化，未发送当前内容。");
+      return false;
+    }
+    return true;
+  }
+
+  async function searchPack() {
+    if (!current || !lawyer || !canReplay || !analysisAllowed || !query.trim()) return;
+    const seq = ++searchId.current;
+    setFound(null);
+    if (!await checkBeforeSending() || seq !== searchId.current) return;
+    const result = await apiRequest(base, `/api/v1/hearings/${current.id}/lookup/`, token, {
+      method: "POST", body: JSON.stringify({ body: query, ...scopeFields }),
+    });
+    if (seq !== searchId.current) return;
+    setError(result.ok ? "" : detailOf(result.body));
+    if (result.ok) setFound(result.body as unknown as HearingPrompt);
+    else clearTemporary();
+  }
+
   async function replay() {
     if (!current) {
       return;
@@ -281,10 +395,13 @@ function HearingDetail({ hearingId, base, token, lawyer, materials, onStatus, re
       setError("未允许把发言传回律所，不建立内容流");
       return;
     }
+    if (!await checkBeforeSending()) return;
+    const scope = life.current;
     const result = await apiRequest(base, `/api/v1/hearings/${current.id}/utterances/`, token, {
       method: "POST",
-      body: JSON.stringify({ body: utterance, speaker }),
+      body: JSON.stringify({ body: utterance, speaker, ...scopeFields }),
     });
+    if (scope !== life.current) return;
     setError(result.ok ? "" : detailOf(result.body));
     if (result.ok) {
       setUtterance("");
@@ -300,10 +417,13 @@ function HearingDetail({ hearingId, base, token, lawyer, materials, onStatus, re
       setNotice("手记留在本机，未传回律所");
       return;
     }
+    if (!await checkBeforeSending()) return;
+    const scope = life.current;
     const result = await apiRequest(base, `/api/v1/hearings/${current.id}/notes/`, token, {
       method: "POST",
-      body: JSON.stringify({ body: note }),
+      body: JSON.stringify({ body: note, ...scopeFields }),
     });
+    if (scope !== life.current) return;
     setError(result.ok ? "" : detailOf(result.body));
     if (result.ok) {
       setNote("");
@@ -312,13 +432,13 @@ function HearingDetail({ hearingId, base, token, lawyer, materials, onStatus, re
   }
 
   async function uploadTranscript(file: File | undefined) {
-    if (!current || !file || !current.permission.allow_filing) {
+    if (!current || !file || !canUpload) {
       return;
     }
     const active = latest.current;
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
-      if (active !== latest.current) {
+      if (active !== latest.current || !await checkBeforeSending()) {
         setError("庭次信息已刷新，请重新选择笔录。");
         return;
       }
@@ -414,17 +534,17 @@ function HearingDetail({ hearingId, base, token, lawyer, materials, onStatus, re
           </div>
           <label className="flex flex-col gap-1">
             发言人
-            <input className="rounded-lg border border-stone-300 px-3 py-2" disabled={!canReplay} value={speaker} onChange={(event) => setSpeaker(event.target.value)} />
+            <input className="rounded-lg border border-stone-300 px-3 py-2" autoComplete="off" spellCheck={false} maxLength={80} disabled={!canReplay} value={speaker} onChange={(event) => setSpeaker(event.target.value)} />
           </label>
           <label className="flex flex-col gap-1">
             回放发言
-            <textarea className="min-h-20 rounded-lg border border-stone-300 px-3 py-2" disabled={!canReplay} value={utterance} onChange={(event) => setUtterance(event.target.value)} />
+            <textarea autoComplete="off" spellCheck={false} className="min-h-20 rounded-lg border border-stone-300 px-3 py-2" maxLength={2000} disabled={!canReplay} value={utterance} onChange={(event) => setUtterance(event.target.value)} />
           </label>
           <div className="flex flex-wrap gap-2">
             <button
               className="rounded-lg border border-stone-400 px-3 py-2"
               type="button"
-              disabled={!canReplay}
+              disabled={!canReplay || !analysisAllowed}
               onClick={() => {
                 setSpeaker("买方代理人");
                 setUtterance("第二批货我们从来没收到。");
@@ -435,7 +555,7 @@ function HearingDetail({ hearingId, base, token, lawyer, materials, onStatus, re
             <button
               className="rounded-lg border border-stone-400 px-3 py-2"
               type="button"
-              disabled={!canReplay}
+              disabled={!canReplay || !analysisAllowed}
               onClick={() => {
                 setSpeaker("仲裁员");
                 setUtterance("即使签收了，为什么就代表质量验收合格？");
@@ -448,14 +568,17 @@ function HearingDetail({ hearingId, base, token, lawyer, materials, onStatus, re
             </button>
           </div>
           {lawyer && prompt ? (
-            <div className="rounded-lg border border-stone-200 p-3">
-              <p>{prompt.headline}</p>
+            <div aria-label="当庭提示" className="grid gap-2 rounded-lg border border-teal-200 bg-teal-50 p-3">
+              <p className="font-medium">{prompt.headline}</p>
+              <Evidence rows={prompt.sources.slice(0, 1)} />
               <button className="text-sm underline" type="button" onClick={() => setExpanded((value) => !value)}>
                 {expanded ? "收起依据" : "展开依据"}
               </button>
               {expanded ? (
                 <>
                   <p>{prompt.detail}</p>
+                  <Evidence rows={prompt.sources.slice(1)} />
+                  <p className="text-xs text-stone-600">本庭材料包 · 检索与核对 {prompt.retrieval_ms} 毫秒 · 未调用模型</p>
                   <ul>
                     {citations.map((item) => (
                       <li key={item}>{item}</li>
@@ -465,6 +588,22 @@ function HearingDetail({ hearingId, base, token, lawyer, materials, onStatus, re
               ) : null}
             </div>
           ) : null}
+          {lawyer && canReplay && analysisAllowed && <section aria-label="庭内检索" className="grid gap-2 rounded-lg border p-3">
+            <h3 className="font-medium">检索本庭材料包</h3>
+            <p className="text-sm text-stone-600">仅查已核准的当前页。问题不写入发言或工作记录。原文命中仍须人工核对。</p>
+            <div className="flex flex-wrap gap-2">
+              <input className="min-w-0 flex-1 rounded-lg border px-3 py-2" aria-label="当庭检索词" placeholder="流水号、批次或关键原句"
+                autoComplete="off" spellCheck={false} maxLength={2000} value={query}
+                onChange={e => { searchId.current++; setFound(null); setQuery(e.target.value); }} />
+              <button type="button" className="rounded-lg bg-stone-800 px-3 py-2 text-white" disabled={!query.trim()}
+                onClick={() => void searchPack()}>检索原文</button>
+              <button type="button" className="rounded-lg border px-3 py-2"
+                onClick={() => { searchId.current++; setFound(null); setQuery(""); }}>清空检索</button>
+            </div>
+            {found && <div className="grid gap-2" aria-label="检索结果">
+              <p>{found.headline}</p><Evidence rows={found.sources} /><p>{found.detail}</p>
+            </div>}
+          </section>}
           {!lawyer ? (
             <div>
               <h3 className="font-medium">助理核对队列</h3>
@@ -479,7 +618,7 @@ function HearingDetail({ hearingId, base, token, lawyer, materials, onStatus, re
           {analysisAllowed ? null : <p>分析未获准，只保留已获准的人工功能。</p>}
           <label className="flex flex-col gap-1">
             电子手记
-            <textarea className="min-h-16 rounded-lg border border-stone-300 px-3 py-2" disabled={!canNote} value={note} onChange={(event) => setNote(event.target.value)} />
+            <textarea autoComplete="off" spellCheck={false} className="min-h-16 rounded-lg border border-stone-300 px-3 py-2" maxLength={2000} disabled={!canNote} value={note} onChange={(event) => setNote(event.target.value)} />
           </label>
           <button className="w-fit rounded-lg border border-stone-400 px-3 py-2" type="button" disabled={!canNote || !note.trim()} onClick={() => void saveNote()}>
             保存手记
@@ -500,7 +639,7 @@ function HearingDetail({ hearingId, base, token, lawyer, materials, onStatus, re
           )}
           <label className="flex flex-col gap-1">
             正式笔录
-            <input type="file" disabled={!current.permission.allow_filing} accept=".txt,.pdf" onChange={(event) => {
+            <input type="file" disabled={!canUpload} accept=".txt,.pdf" onChange={(event) => {
               void uploadTranscript(event.target.files?.[0]);
               event.target.value = "";
             }} />

@@ -22,6 +22,11 @@ from apps.accounts.models import AuditEvent, Device, Team, TeamMembership, User
 from apps.practice.models import (
     AuthorizationScope,
     CaseCard,
+    LegalEdition,
+    DraftReview,
+    InquiryEvent,
+    ReviewMemory,
+    ReviewMemoryUse,
     MaterialRecord,
     ParseJob,
     PerformanceObligation,
@@ -93,6 +98,19 @@ def collect_manifest(alias="default") -> dict:
         "materials": materials,
         "grants": grants,
         "cards": cards,
+        "draft_reviews": list(DraftReview.objects.using(alias).order_by("pk").values(
+            "id", "decision_id", "actor_id", "submission_id", "action", "basis",
+        )),
+        "inquiry_events": list(InquiryEvent.objects.using(alias).order_by("pk").values(
+            "id", "matter_id", "revision", "parent_id", "fact_id", "fact_version",
+        )),
+        "review_memory": list(ReviewMemory.objects.using(alias).order_by("pk").values(
+            "id", "firm_id", "status", "revision",
+        )),
+        "review_memory_uses": ReviewMemoryUse.objects.using(alias).count(),
+        "legal_editions": list(LegalEdition.objects.using(alias).order_by("pk").values(
+            "id", "firm_id", "status", "digest", "submitted_by_id", "approved_by_id",
+        )),
         "writeoffs": writeoffs,
         "jobs": jobs,
         "users": users,
@@ -117,7 +135,8 @@ def _pg_tool(tool: str, database: str, *args, **streams):
     elif settings.APP_ENV in {"development", "test"}:
         test = settings.APP_ENV == "test"
         command = [
-            "docker", "compose", "--env-file", ".env.test" if test else ".env",
+            # 独立源码副本可从包外传入测试配置，不随源码复制凭据。
+            "docker", "compose", "--env-file", env.get("LAW_TEST_ENV_FILE", ".env.test") if test else ".env",
             "-f", "compose.test.yaml" if test else "compose.yaml",
             "-p", "law-test" if test else "law-1", "exec", "-T", "db", tool,
         ]
@@ -291,6 +310,8 @@ def restore_backup(backup_dir: Path, *, allow_development: bool = False) -> dict
         if _sha256_file(dump) != digest:
             raise BackupError("备份数据库文件摘要不一致")
         _stage_files(source / "private", stage, files)
+        # 连同原件目录原子切换。每次恢复都须重新核对备份之后的撤权和删除。
+        (stage / "materials" / ".retrieval-review").write_text("pending", encoding="ascii")
         connection.close()
         params = {**connection.get_connection_params(), "dbname": "postgres"}
         with psycopg.connect(**params, autocommit=True) as admin:

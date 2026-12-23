@@ -20,7 +20,7 @@ class Command(BaseCommand):
             self.stderr.write("真实模型评测不能改用固定答案")
             raise SystemExit(2)
         from apps.practice.evaluation import evaluate_samples
-        from apps.practice.skills import _ollama_generate, ollama_available
+        from apps.practice.model_gateway import evaluate, ollama_available
 
         if not ollama_available():
             self.stdout.write("未验证")
@@ -29,7 +29,7 @@ class Command(BaseCommand):
             return
         success = True
         for run in range(1, options["repeat"] + 1):
-            outcomes = evaluate_samples(_ollama_generate, options["suite"])
+            outcomes = evaluate_samples(evaluate, options["suite"])
             passed = sum(item["passed"] is True for item in outcomes)
             missed = sum(item["passed"] is None for item in outcomes)
             failed = len(outcomes) - passed - missed

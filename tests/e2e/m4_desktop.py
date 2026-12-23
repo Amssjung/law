@@ -1,10 +1,13 @@
 """单机 Windows 庭审验收。仅使用临时数据库、WebView2 配置与虚构材料。"""
 
+import hashlib
 import os
 import socket
+import tempfile
 import threading
 import time
 from contextlib import contextmanager
+from pathlib import Path
 from unittest import skipUnless
 
 import uvicorn
@@ -51,7 +54,15 @@ class HearingDesktopTests(TransactionTestCase):
         self.assertEqual(opened.status_code, 200)
         for name, number in (("inspection-draft.txt", 1), ("delivery-receipt.txt", 3), ("email-damage.txt", 2)):
             host.add_pack(live, materials[name], number)
-        with local_asgi() as base, desktop_window() as (page, _, _playwright):
+        scratch = tempfile.TemporaryDirectory(prefix="law-hearing-", ignore_cleanup_errors=True)
+        self.addCleanup(scratch.cleanup)
+        with local_asgi() as base, desktop_window(scratch=Path(scratch.name)) as (page, _, _playwright):
+            sent = []
+            marker = "M4-LOCAL-ONLY"
+            page.on("websocket", lambda ws: ws.on(
+                "framesent", lambda frame: sent.append(True) if marker in str(frame) else None,
+            ))
+
             def button(name):
                 return page.get_by_role("button", name=name, exact=True)
 
@@ -78,19 +89,19 @@ class HearingDesktopTests(TransactionTestCase):
             print("两段计划原句均已在 Tauri 核对，引用不依赖材料加入顺序")
 
             version = opened.json()["permission"]["record_version"]
-            sent = []
-            marker = "M4-LOCAL-ONLY"
             page.on("request", lambda req: sent.append(True) if marker in (req.post_data or "") else None)
             note = panel.get_by_label("电子手记")
             note.fill(marker)
             changed = database_call(lambda: self.client.post(
                 f"/api/v1/hearings/{live}/permissions/",
-                data=hearing.permission_body(record_version=version, allow_transfer=False),
+                data=hearing.permission_body(record_version=version, allow_transfer=False, allow_filing=True),
                 content_type="application/json", **host.lawyer,
             ))
             self.assertEqual(changed.status_code, 200)
             expect(panel.get_by_text("禁止回传。", exact=False)).to_be_visible()
             expect(speech).to_be_disabled()
+            expect(panel.get_by_label("当庭检索词")).to_have_count(0)
+            expect(panel.get_by_label("正式笔录")).to_be_disabled()
             expect(button("收起依据")).to_have_count(0)
             expect(note).to_have_value("")
             print("另一会话收回外传许可后，实时通知触发清理，未提交的手记及提示已消失")
@@ -113,4 +124,14 @@ class HearingDesktopTests(TransactionTestCase):
             ))
             button("锁屏").click()
             expect(page.get_by_role("heading", name="庭审回放")).to_have_count(0)
-            print("切庭和返回后未显示旧手记，HTTP 请求正文及两种 Web 存储未发现标记，锁屏通过")
+            print("切庭和返回后未显示旧手记，HTTP 请求、WebSocket 出站帧及两种 Web 存储未发现标记，锁屏通过")
+        markers = [value.encode(encoding) for value in (marker, hashlib.sha256(marker.encode()).hexdigest())
+                   for encoding in ("utf-8", "utf-16-le")]
+        checked = 0
+        for path in Path(scratch.name).rglob("*"):
+            if path.is_file():
+                data = path.read_bytes()
+                self.assertFalse(any(item in data for item in markers), f"发现手记残留 {path.relative_to(scratch.name)}")
+                checked += 1
+        self.assertGreater(checked, 0)
+        print(f"退出后检查 WebView2 配置、缓存和独立原生临时目录 {checked} 个文件，未检出标记或摘要")

@@ -18,7 +18,7 @@ services:
     restart: unless-stopped
 
   app:
-    image: ${LAW_APP_IMAGE:-law-firm-agent-app:0.1.0-m7a.1}
+    image: ${LAW_APP_IMAGE:-law-firm-agent-app:0.1.0-m7c.1}
     build:
       context: ..
       dockerfile: deploy/Dockerfile
@@ -47,7 +47,7 @@ services:
     restart: unless-stopped
 
   worker:
-    image: ${LAW_APP_IMAGE:-law-firm-agent-app:0.1.0-m7a.1}
+    image: ${LAW_APP_IMAGE:-law-firm-agent-app:0.1.0-m7c.1}
     command: ["worker"]
     env_file:
       - ${LAW_ENV_FILE:-.env.prod}

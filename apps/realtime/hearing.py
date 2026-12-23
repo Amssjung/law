@@ -47,7 +47,10 @@ class HearingConsumer(AsyncWebsocketConsumer):
         allowed, detail = await database_sync_to_async(_still_allowed)(self.session_id, self.hearing_id)
         if not allowed:
             await self.send(text_data=json.dumps({"type": "error", "detail": detail}, ensure_ascii=False))
-            await self.close(code=4403)
+            await self.hearing_revoked({})
+            return
+        if payload.get("type") == "check":
+            await self.send(text_data=json.dumps({"type": "checked"}))
             return
         await self.send(text_data=public_change_signal(self.hearing_id))
 

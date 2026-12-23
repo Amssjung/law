@@ -10,7 +10,8 @@ from django.db.models import F, Max, Prefetch
 
 from apps.accounts.audit import record_audit
 from apps.accounts.roles import LAWYER
-from apps.practice.access import HIDDEN, has_role, matter_for_member
+from apps.practice.access import HIDDEN, can_read_material, has_role, matter_for_member
+from apps.practice.coverage import describe
 from apps.practice.fulfillment import lock_for_write, locked_write_block
 from apps.practice.models import (
     Deadline,
@@ -178,7 +179,29 @@ def list_materials(user, matter_id: int):
     return 200, "", {"results": [_receipt(row, duplicate=False) for row in rows]}
 
 
+@transaction.atomic
+def retry_coverage(user, material):
+    blocked = lock_for_write(material.matter)
+    if blocked:
+        return blocked
+    material = MaterialRecord.objects.select_for_update().get(pk=material.pk)
+    if not can_read_material(user, material) or material.matter.status != PotentialMatter.FILED:
+        return 404, HIDDEN, None
+    _, coverage = describe(material)
+    if not coverage["can_retry"] or material.parse_jobs.filter(status__in=[ParseJob.RUNNING, ParseJob.PENDING]).exists():
+        return 409, "当前没有可补算的缺口，请刷新材料", None
+    ParseJob.objects.update_or_create(
+        material=material, task_type="parse_pages", parser_version=PARSER_VERSION,
+        defaults={"status": ParseJob.PENDING, "attempts": 0, "claimed_by": "", "claimed_at": None, "last_error": ""},
+    )
+    material.parse_status = MaterialRecord.PARSE_PENDING
+    material.save(update_fields=["parse_status"])
+    record_audit(user, "material.retry", "补算材料覆盖清单", target_type="material", target_id=material.pk)
+    return 202, "", {"detail": "已排队，完成后请重新打开材料核对"}
+
+
 def material_detail(user, material: MaterialRecord) -> dict:
+    pages, coverage = describe(material)
     payload = {
         "id": material.id,
         "marker": material.marker,
@@ -187,10 +210,8 @@ def material_detail(user, material: MaterialRecord) -> dict:
         "sha256": material.sha256,
         "version_number": material.version_number,
         "parse_status": material.parse_status,
-        "pages": [
-            {"page_number": page.page_number, "text": page.text, "status": page.status}
-            for page in material.pages.all().order_by("page_number", "id")
-        ],
+        "pages": pages,
+        "coverage": coverage,
     }
     return payload
 
@@ -294,6 +315,10 @@ def update_fact(user, fact_id: int, payload):
         if current.origin == "balance":
             return 400, "余额由有效交易计算，不能直接修改", None
         changed = current.body != body
+        if changed:
+            from apps.practice.provenance import remember
+
+            remember(current, user)
         if current.status == FactStatement.CONFIRMED and changed:
             latest = current.confirmations.order_by("-id").first()
             if latest is None or latest.body != current.body:
@@ -311,7 +336,7 @@ def update_fact(user, fact_id: int, payload):
         if changed:
             current.record_version += 1
         current.save(update_fields=["body", "record_version", "status"])
-        restated = _restate_linked_balances(user, current)
+        restated = _restate_linked_balances(user, current) if changed else None
         if restated is not None:
             return restated
     current.refresh_from_db()

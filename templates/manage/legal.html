@@ -1,0 +1,59 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>本地法源库</title>
+  <link rel="stylesheet" href="{% static 'manage/manage.css' %}">
+</head>
+<body>
+<main class="panel wide">
+  <p class="eyebrow">所内资料维护</p>
+  <h1>本地法源库</h1>
+  {% include "manage/nav.html" %}
+  <p>当前启用　{{ current.label|default:"无" }}。批准将替换本所整库，请先核对历史版本是否齐全。撤回后不会自动恢复旧版。</p>
+  {% if admin %}
+    <form method="post" enctype="multipart/form-data">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="submit">
+      <label>完整法源包（UTF-8 JSON，最多 100 万字节）<input name="pack" type="file" accept=".json" required></label>
+      <button type="submit">提交复核</button>
+    </form>
+  {% endif %}
+  {% for edition in editions %}
+    <article>
+      <h2>{{ edition.label }} · {% if edition.status == "active" %}已启用{% elif edition.status == "pending" %}待复核{% else %}已撤回{% endif %}</h2>
+      <p>截止 {{ edition.through|date:"Y-m-d" }} · 共 {{ edition.entries|length }} 条 · 提交人 {{ edition.submitted_by }}
+        {% if edition.approved_by %} · 审核人 {{ edition.approved_by }} · {{ edition.approved_at|date:"Y-m-d H:i" }}{% endif %}</p>
+      <details><summary>核对原文与版本</summary>
+        <p>{{ edition.digest }}</p>
+        {% for row in edition.entries %}
+          <h3>{{ row.jurisdiction }} · {{ row.authority }} · {{ row.kind }} · {{ row.identifier }} · {{ row.locator }} · {{ row.version }}</h3>
+          <p>{{ row.language }} · {% if row.translation %}译文{% else %}原文{% endif %} · 生效 {{ row.effective }} · 首个失效日 {{ row.expires|default:"未列明" }}</p>
+          <p>来源 {{ row.source }} · 核验日 {{ row.verified_on }}</p>
+          <blockquote>{{ row.text|linebreaksbr }}</blockquote>
+          <p>适用前提　{{ row.conditions }}</p>
+          <p>过渡条款　{{ row.transition|default:"未列明" }}</p>
+        {% endfor %}
+      </details>
+      {% if edition.status != "retired" %}
+        <form method="post">
+          {% csrf_token %}
+          <input type="hidden" name="edition" value="{{ edition.pk }}">
+          <input type="hidden" name="digest" value="{{ edition.digest }}">
+          <input type="hidden" name="status" value="{{ edition.status }}">
+          <input type="hidden" name="replaces" value="{{ current.pk|default:'0' }}">
+          {% if reviewer and edition.status == "pending" and edition.submitted_by_id != user.pk %}
+            <label><input type="checkbox" name="verified" value="yes" required>已核对权威原文、来源、日期、适用前提、过渡条款和整库替换范围</label>
+            <button name="action" value="approve">批准并替换整库</button>
+          {% endif %}
+          <button name="action" value="retire" formnovalidate>撤回本批</button>
+        </form>
+      {% endif %}
+    </article>
+  {% empty %}<p>尚未提交法源包。</p>{% endfor %}
+  <form method="post" action="{% url 'manage-logout' %}">{% csrf_token %}<button type="submit">退出登录</button></form>
+</main>
+</body>
+</html>

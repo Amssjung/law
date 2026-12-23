@@ -21,6 +21,7 @@ import {
   type StagedImport,
 } from "@/desk";
 import { CLIENT_VERSION } from "@/version";
+import { PageCoverage, type StoredPage, type Coverage } from "@/PageCoverage";
 
 type Receipt = {
   id: number;
@@ -31,8 +32,6 @@ type Receipt = {
   duplicate: boolean;
 };
 
-type StoredPage = { page_number: number; text: string; status: string };
-
 type StoredMaterial = {
   id: number;
   original_name: string;
@@ -40,6 +39,7 @@ type StoredMaterial = {
   version_number: number;
   parse_status: string;
   pages: StoredPage[];
+  coverage?: Coverage;
 };
 
 type Confirmation = { record_version: number; body: string };
@@ -122,7 +122,9 @@ export function MaterialsPanel({
   token,
   matterId,
   clientParty,
+  onFactsChange,
 }: {
+  onFactsChange: () => void;
   base: string;
   token: string;
   matterId: number;
@@ -135,8 +137,12 @@ export function MaterialsPanel({
   const [materials, setMaterials] = useState<Receipt[]>([]);
   const [preview, setPreview] = useState<StoredMaterial | null>(null);
   const [compare, setCompare] = useState<StoredMaterial | null>(null);
+  const [located, setLocated] = useState<number | null>(null);
   const [originalUrl, setOriginalUrl] = useState("");
   const [compareUrl, setCompareUrl] = useState("");
+  const generation = useRef(0);
+  useEffect(() => () => { if (originalUrl) URL.revokeObjectURL(originalUrl); }, [originalUrl]);
+  useEffect(() => () => { if (compareUrl) URL.revokeObjectURL(compareUrl); }, [compareUrl]);
   const [facts, setFacts] = useState<FactRow[]>([]);
   const [claimFactId, setClaimFactId] = useState("");
   const [receiptFactId, setReceiptFactId] = useState("");
@@ -226,19 +232,13 @@ export function MaterialsPanel({
     setSupersedesId("");
     setNotice("");
     setError("");
-    setOriginalUrl((current) => {
-      if (current) {
-        URL.revokeObjectURL(current);
-      }
-      return "";
-    });
-    setCompareUrl((current) => {
-      if (current) {
-        URL.revokeObjectURL(current);
-      }
-      return "";
-    });
+    setOriginalUrl("");
+    setCompareUrl("");
     void refresh();
+    return () => {
+      generation.current++;
+      void invoke("close_comparison").catch(() => {});
+    };
   }, [matterId, token, base]);
 
   async function stageFromPath(path: string) {
@@ -283,31 +283,61 @@ export function MaterialsPanel({
     }
   }
 
-  async function openStored(materialId: number, target: "preview" | "compare" = "preview") {
+  async function openStored(materialId: number, target: "preview" | "compare" | "window" = "preview") {
+    const active = generation.current;
     const result = await apiRequest(base, `/api/v1/materials/${materialId}/`, token);
+    if (active !== generation.current) return;
     if (!result.ok) {
       setError(detailOf(result.body));
       return;
     }
     const stored = result.body as unknown as StoredMaterial;
-    const url = await fetchOriginal(materialId, stored.content_type);
-    if (target === "compare") {
-      setCompare(stored);
-      setCompareUrl((current) => {
-        if (current) {
-          URL.revokeObjectURL(current);
-        }
-        return url;
-      });
+    if (target === "window") {
+      if (!stored.pages.length) {
+        setError("材料尚无解析文本，请先在主窗口核对原件。");
+        return;
+      }
+      try {
+        await invoke("show_comparison", { material: {
+          original_name: stored.original_name,
+          version_number: stored.version_number,
+          pages: stored.pages.map(({ page_number, text, label, status }) => ({
+            page_number, text: status === "extracted" ? text : `【${label || "待核"}】请在主窗口核对原件。\n${text}`,
+          })),
+        } });
+        if (active !== generation.current) await invoke("close_comparison");
+      } catch (error) {
+        setError(typeof error === "string" ? error : "无法打开对照窗口");
+      }
       return;
     }
+    const url = await fetchOriginal(materialId, stored.content_type);
+    if (active !== generation.current) {
+      if (url) URL.revokeObjectURL(url);
+      return;
+    }
+    if (target === "compare") {
+      setCompare(stored);
+      setCompareUrl(url);
+      return;
+    }
+    setLocated(null);
     setPreview(stored);
-    setOriginalUrl((current) => {
-      if (current) {
-        URL.revokeObjectURL(current);
-      }
-      return url;
+    setOriginalUrl(url);
+  }
+
+  async function retryCoverage(materialId: number) {
+    const current = generation.current;
+    const result = await apiRequest(base, `/api/v1/materials/${materialId}/`, token, {
+      method: "POST", body: JSON.stringify({ action: "retry_coverage" }),
     });
+    if (current !== generation.current) return;
+    if (!result.ok) {
+      setError(detailOf(result.body));
+      return;
+    }
+    setNotice("已排队补算，请稍后刷新清单。");
+    await openStored(materialId);
   }
 
   async function fetchOriginal(materialId: number, contentType: string) {
@@ -411,6 +441,7 @@ export function MaterialsPanel({
     setFactPage("");
     setFactDate("");
     setFactSequence("");
+    onFactsChange();
     setNotice("已记录事实，等待核实。");
     await refresh();
   }
@@ -425,6 +456,7 @@ export function MaterialsPanel({
       await refresh();
       return;
     }
+    onFactsChange();
     setNotice("已按当前版本确认。");
     await refresh();
   }
@@ -439,7 +471,9 @@ export function MaterialsPanel({
       await refresh();
       return;
     }
-    setNotice(attribution === "this_matter" ? "已确认这笔属于本案。" : "已确认这笔不属于本案。");
+    onFactsChange();
+    setNotice(attribution === "unverified" ? "已撤回归属，请在来源与影响中核对关联方案。" :
+      attribution === "this_matter" ? "已确认这笔属于本案。" : "已确认这笔不属于本案。");
     await refresh();
   }
 
@@ -454,6 +488,7 @@ export function MaterialsPanel({
       await refresh();
       return;
     }
+    onFactsChange();
     setNotice("已按人工核对确认这笔交易。");
     await refresh();
   }
@@ -469,6 +504,7 @@ export function MaterialsPanel({
       return;
     }
     const balance = result.body.balance as { amount?: string } | undefined;
+    onFactsChange();
     setNotice(balance?.amount ? `核对后的余额是 ${balance.amount}。原陈述仍保留。` : "已核对余额。");
     await refresh();
   }
@@ -546,6 +582,7 @@ export function MaterialsPanel({
       setError(detailOf(result.body));
       return;
     }
+    onFactsChange();
     setNotice("已关联证据。");
     await refresh();
   }
@@ -560,6 +597,7 @@ export function MaterialsPanel({
       await refresh();
       return;
     }
+    onFactsChange();
     setNotice("已确认这条证据关联。页面是否支持争点，仍以这里的判断为准。");
     await refresh();
   }
@@ -612,6 +650,7 @@ export function MaterialsPanel({
     setEvidenceRecordVersion(null);
     setEvidenceConflict(false);
     setEvidenceConflictCurrent(null);
+    onFactsChange();
     setNotice("已修正这条关联。页码核对后仍需再确认。");
     await refresh();
   }
@@ -626,6 +665,7 @@ export function MaterialsPanel({
       await refresh();
       return;
     }
+    onFactsChange();
     setNotice("已解除这条证据关联。");
     await refresh();
   }
@@ -710,6 +750,7 @@ export function MaterialsPanel({
   }
 
   const active = facts.find((fact) => fact.id === activeFactId) ?? null;
+  const pdfPage = located ?? (active && active.source_material_id === preview?.id ? active.source_page : null);
   const localText = staged ? textPreview(staged.bytes, staged.name) : "";
 
   return (
@@ -767,6 +808,9 @@ export function MaterialsPanel({
             <button className="rounded-lg border border-stone-300 px-3 py-2" type="button" onClick={() => void openStored(item.id, "compare")}>
               放到对照栏
             </button>
+            <button className="rounded-lg border border-stone-300 px-3 py-2" type="button" onClick={() => void openStored(item.id, "window")}>
+              独立窗口对照
+            </button>
           </div>
         ))}
       </div>
@@ -777,23 +821,26 @@ export function MaterialsPanel({
           {originalUrl && preview?.content_type === "application/pdf" ? (
             <>
             <p className="text-sm text-stone-700">原件已载入</p>
-            {active?.source_material_id === preview.id && active.source_page ? (
-              <p className="text-sm text-stone-700">当前定位：第 {active.source_page} 页</p>
+            {pdfPage ? (
+              <p className="text-sm text-stone-700">当前定位：第 {pdfPage} 页</p>
             ) : null}
             <iframe
               className="h-80 w-full rounded-lg border border-stone-200"
-              src={active?.source_material_id === preview.id && active.source_page ? `${originalUrl}#page=${active.source_page}` : originalUrl}
+              key={pdfPage ?? 0}
+              src={pdfPage ? `${originalUrl}#page=${pdfPage}` : originalUrl}
               title="原件页面"
             />
             </>
           ) : null}
-          {preview?.pages.length ? (
-            preview.pages.map((page) => (
-              <article key={page.page_number} className="rounded-lg border border-stone-200 p-3 text-sm">
-                <p>第 {page.page_number} 页 · {page.status === "needs_check" ? "待核" : "已提取"}</p>
-                <pre className="mt-2 whitespace-pre-wrap">{page.text || "这一页没有可提取的文字。"}</pre>
-              </article>
-            ))
+          {preview ? (
+            <PageCoverage key={preview.id} coverage={preview.coverage} pages={preview.pages}
+              refresh={() => void openStored(preview.id)}
+              retry={() => retryCoverage(preview.id)}
+              locate={originalUrl && preview.content_type === "application/pdf" ? n => {
+                setLocated(n);
+                document.querySelector('iframe[title="原件页面"]')?.scrollIntoView({ block: "center" });
+              } : undefined}
+            />
           ) : (
             <p className="text-sm text-stone-500">入库后的原件和逐页文字会显示在这里。</p>
           )}
@@ -810,7 +857,7 @@ export function MaterialsPanel({
             compare.pages.map((page) => (
               <article key={`${compare.id}-${page.page_number}`} className="rounded-lg border border-stone-200 p-3 text-sm">
                 <p>
-                  {compare.original_name} · 第 {page.page_number} 页
+                  {compare.original_name} · 第 {page.page_number} 页 · {page.label ?? (page.status === "extracted" ? "已提取" : "待核")}
                 </p>
                 <pre className="mt-2 whitespace-pre-wrap">{page.text || "这一页没有可提取的文字。"}</pre>
               </article>
@@ -912,6 +959,10 @@ export function MaterialsPanel({
                 <button className="rounded-lg border border-stone-400 px-2 py-1" type="button" onClick={() => void attributeFact(fact, "unrelated")}>
                   这笔与本案无关
                 </button>
+                {fact.direction === "income" && fact.attribution !== "unverified" &&
+                  <button className="rounded-lg border border-stone-400 px-2 py-1" type="button" onClick={() => void attributeFact(fact, "unverified")}>
+                    撤回归属，转待核
+                  </button>}
               </span>
             ) : null}
             {fact.serial ? <p className="mt-2 text-stone-600">流水号：{fact.serial}</p> : null}

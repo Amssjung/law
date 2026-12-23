@@ -197,6 +197,7 @@ class MaterialRecord(models.Model):
         related_name="later_versions",
     )
     parse_status = models.CharField(max_length=32, blank=True, default="")
+    expected_pages = models.PositiveIntegerField(null=True, blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         null=True,
@@ -225,6 +226,7 @@ class MaterialPage(models.Model):
     page_number = models.PositiveIntegerField()
     text = models.TextField(blank=True, default="")
     status = models.CharField(max_length=32, default=EXTRACTED)
+    inspection = models.JSONField(default=dict, blank=True)
 
     class Meta:
         ordering = ["page_number", "id"]
@@ -251,6 +253,10 @@ class FactStatement(models.Model):
     attribution = models.CharField(max_length=32, blank=True, default=UNVERIFIED)
     direction = models.CharField(max_length=16, blank=True, default="")
     origin = models.CharField(max_length=16, blank=True, default="")
+    accepted_from = models.OneToOneField(
+        "SkillSuggestion", null=True, blank=True, on_delete=models.PROTECT, related_name="accepted_fact",
+    )
+    balance_sources = models.JSONField(null=True, blank=True)
     source_material = models.ForeignKey(
         MaterialRecord,
         null=True,
@@ -279,6 +285,21 @@ class FactStatement(models.Model):
 
     class Meta:
         ordering = ["occurred_on", "sequence", "id"]
+
+
+class FactHistory(models.Model):
+    """人工修改陈述或归属时保留原版本，不能以现行值反推历史。"""
+    fact = models.ForeignKey(FactStatement, on_delete=models.CASCADE, related_name="history")
+    record_version = models.PositiveIntegerField()
+    body = models.TextField()
+    attribution = models.CharField(max_length=32)
+    status = models.CharField(max_length=32)
+    changed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    changed_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["id"]
+        constraints = [models.UniqueConstraint(fields=["fact", "record_version"], name="fact_history_once")]
 
 
 class FactConfirmation(models.Model):
@@ -441,6 +462,7 @@ class ModelPurpose(models.Model):
     EVIDENCE = "evidence"
     STRATEGY = "strategy"
     DRAFT = "external_draft"
+    EMBEDDING = "case_embedding"
     SUGGESTION = "suggestion"
     METRICS = "metrics"
 
@@ -555,6 +577,9 @@ class DecisionRecord(models.Model):
     SIGNING_AUTHORIZED = "authorized"
 
     matter = models.ForeignKey(PotentialMatter, on_delete=models.CASCADE, related_name="decisions")
+    basis_balance = models.ForeignKey(
+        FactStatement, null=True, blank=True, on_delete=models.PROTECT, related_name="dependent_decisions",
+    )
     premise = models.TextField(blank=True, default="")
     change_reason = models.TextField(blank=True, default="")
     options = models.TextField(blank=True, default="")
@@ -1040,3 +1065,158 @@ class CaseCardAdoption(models.Model):
 
     class Meta:
         ordering = ["id"]
+
+
+class AnalysisRun(models.Model):
+    """一次有固定来源、须人工核对的联合分析。"""
+
+    ACTIVE = "active"
+    REVIEW = "review"
+    COMPLETE = "complete"
+    CANCELLED = "cancelled"
+    STALE = "stale"
+    FAILED = "failed"
+
+    matter = models.ForeignKey(PotentialMatter, on_delete=models.CASCADE)
+    requester = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    session = models.ForeignKey("accounts.DeviceSession", on_delete=models.CASCADE)
+    request_id = models.UUIDField()
+    status = models.CharField(max_length=16, default=ACTIVE)
+    revision = models.PositiveIntegerField(default=1)
+    snapshot = models.JSONField()
+    reason = models.CharField(max_length=64, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    expires_at = models.DateTimeField()
+    reviewed_at = models.DateTimeField(null=True)
+    completed_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["matter", "requester", "request_id"], name="analysis_request_once"),
+            models.UniqueConstraint(fields=["matter", "requester"], condition=models.Q(status__in=["active", "review"]),
+                                    name="analysis_one_open"),
+        ]
+
+
+class AnalysisStep(models.Model):
+    WAITING = "waiting"
+    READY = "ready"
+    RUNNING = "running"
+    DONE = "done"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+    run = models.ForeignKey(AnalysisRun, on_delete=models.CASCADE, related_name="steps")
+    name = models.CharField(max_length=32)
+    status = models.CharField(max_length=16, default=WAITING)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    worker = models.CharField(max_length=80, blank=True)
+    lease_until = models.DateTimeField(null=True)
+    retry_at = models.DateTimeField(default=timezone.now)
+    result = models.JSONField(null=True)
+    reason = models.CharField(max_length=64, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["run", "name"], name="analysis_step_once")]
+        indexes = [
+            models.Index(fields=["status", "retry_at"], name="analysis_ready"),
+            models.Index(fields=["status", "lease_until"], name="analysis_lease"),
+        ]
+
+
+class LegalEdition(models.Model):
+    """所内法源快照。一次批准替换整库，历史包不直接重新启用。"""
+    PENDING = "pending"
+    ACTIVE = "active"
+    RETIRED = "retired"
+
+    firm = models.ForeignKey(LawFirm, on_delete=models.PROTECT)
+    label = models.CharField(max_length=100)
+    through = models.DateField()
+    entries = models.JSONField()
+    digest = models.CharField(max_length=64)
+    status = models.CharField(max_length=16, default=PENDING)
+    submitted_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
+    submitted_at = models.DateTimeField(default=timezone.now)
+    approved_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, related_name="+")
+    approved_at = models.DateTimeField(null=True)
+    retired_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["firm"], condition=models.Q(status="active"), name="one_active_legal_edition"),
+            models.UniqueConstraint(fields=["firm", "label"], name="firm_legal_edition_label"),
+        ]
+
+
+class ReviewMemory(models.Model):
+    """只记录用户明确选择的展示偏好或核对项目，禁止放入自由文本。"""
+    firm = models.ForeignKey(LawFirm, on_delete=models.PROTECT)
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
+    scope = models.CharField(max_length=16)
+    code = models.CharField(max_length=32)
+    team = models.ForeignKey(Team, on_delete=models.PROTECT, null=True)
+    matter = models.ForeignKey(PotentialMatter, on_delete=models.CASCADE, null=True)
+    issue = models.ForeignKey(Issue, on_delete=models.CASCADE, null=True)
+    issue_version = models.PositiveIntegerField(null=True)
+    source = models.ForeignKey(AnalysisRun, on_delete=models.CASCADE, null=True)
+    source_revision = models.PositiveIntegerField(null=True)
+    status = models.CharField(max_length=16)
+    revision = models.PositiveIntegerField(default=1)
+    created_at = models.DateTimeField(default=timezone.now)
+    expires_at = models.DateTimeField()
+    reviewer = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+", null=True)
+    reviewed_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["firm", "author"], condition=models.Q(scope="personal", status="active"),
+                                    name="one_active_reading_preference"),
+            models.UniqueConstraint(fields=["source", "code"], condition=models.Q(scope="feedback", status="active"),
+                                    name="one_active_feedback_per_run_code"),
+        ]
+        indexes = [models.Index(fields=["firm", "scope", "status"], name="review_memory_scope")]
+
+
+class ReviewMemoryUse(models.Model):
+    """仅跟踪展示过该版本的分析轮次，不复制原文。"""
+    memory = models.ForeignKey(ReviewMemory, on_delete=models.CASCADE, related_name="uses")
+    revision = models.PositiveIntegerField()
+    run = models.ForeignKey(AnalysisRun, on_delete=models.CASCADE)
+    first_used_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["memory", "revision", "run"], name="review_memory_use_once")]
+
+
+class InquiryEvent(models.Model):
+    """阅卷追问的人工回复与复验轨迹。与事实、记忆、文书和决定分表。"""
+    matter = models.ForeignKey(PotentialMatter, on_delete=models.CASCADE)
+    topic = models.CharField(max_length=64)
+    revision = models.PositiveIntegerField()
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    kind = models.CharField(max_length=20)
+    body = models.CharField(max_length=600, blank=True)
+    parent = models.ForeignKey("self", null=True, on_delete=models.CASCADE)
+    basis = models.CharField(max_length=64)
+    fact = models.ForeignKey(FactStatement, null=True, on_delete=models.PROTECT)
+    fact_version = models.PositiveIntegerField(null=True)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["matter", "topic", "revision"], name="inquiry_revision_once")]
+
+
+class DraftReview(models.Model):
+    """一次提交或复核动作。正文从现行方案重建，不留存自由改写或模型回复。"""
+    decision = models.ForeignKey(DecisionRecord, on_delete=models.CASCADE, related_name="draft_reviews")
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    submission = models.ForeignKey("self", null=True, on_delete=models.CASCADE)
+    action = models.CharField(max_length=16)
+    purpose = models.CharField(max_length=16)
+    recipient = models.CharField(max_length=16)
+    legal = models.JSONField(null=True)
+    basis = models.CharField(max_length=64)
+    valid_until = models.DateField()
+    restored_at = models.DateTimeField(null=True)
+    created_at = models.DateTimeField(default=timezone.now)

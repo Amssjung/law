@@ -7,7 +7,7 @@ from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 
 from apps.accounts.models import User
-from apps.practice import decisions, skills
+from apps.practice import decisions, model_gateway, skills
 from apps.practice.evaluation import TIMELINE, _score_timeline
 from apps.practice.model_output import valid_response
 from apps.practice.models import (
@@ -39,21 +39,22 @@ class ModelContractTests(SimpleTestCase):
             self.assertFalse(valid_response(json.dumps({"suggestions": [dict(rows[0], **{key: value})]}), "timeline"))
 
     def test_invalid_replies_and_timeouts_are_distinct(self):
-        with patch("apps.practice.skills.urlopen") as request:
+        with patch("apps.practice.model_gateway._request") as request:
+            info = {"model_info": {"general.parameter_count": 1}, "capabilities": ["completion"]}
             for bad in ('{}', '{"suggestions":[]}', '{"suggestions":[null]}', 'not JSON'):
-                request.return_value.__enter__.return_value.read.return_value = json.dumps({"response": bad}).encode()
-                self.assertEqual(skills._ollama_generate("虚构测试", skill="strategy"), "")
-            sent = json.loads(request.call_args.args[0].data)
+                request.side_effect = [info, {"response": bad, "done": True, "done_reason": "stop"}]
+                self.assertEqual(model_gateway.evaluate("虚构测试", skill="strategy"), "")
+            sent = request.call_args.args[2]
             self.assertEqual(sent["format"]["required"], ["suggestions"])
             self.assertIn("signing_authorized", sent["format"]["properties"]["suggestions"]["items"]["required"])
             request.side_effect = TimeoutError
-            self.assertIsNone(skills._ollama_generate("虚构测试", skill="strategy"))
+            self.assertIsNone(model_gateway.evaluate("虚构测试", skill="strategy"))
 
     def test_strict_evaluation_fails_on_missing_or_invalid_replies(self):
-        with patch("apps.practice.skills.ollama_available", return_value=True):
+        with patch("apps.practice.model_gateway.ollama_available", return_value=True):
             for raw, expected in ((None, "未验证 5"), ("", "未通过 5")):
                 output = io.StringIO()
-                with patch("apps.practice.skills._ollama_generate", return_value=raw) as generate, self.assertRaises(SystemExit):
+                with patch("apps.practice.model_gateway.LocalModel.generate", return_value=raw) as generate, self.assertRaises(SystemExit):
                     call_command("evaluate_agent", "--backend", "ollama", "--suite", "synthetic_v2",
                                  "--strict", "--repeat", "3", stdout=output)
                 self.assertEqual(generate.call_count, 15)
@@ -79,7 +80,7 @@ class DeliveryTests(TestCase):
             change()
             return self.reply
 
-        with patch("apps.practice.skills._ollama_generate", side_effect=respond):
+        with patch("apps.practice.model_gateway.LocalModel.generate", side_effect=respond):
             return skills.run_skill(self.user, self.matter, self.payload)
 
     def test_revoked_grant_discards_results(self):
@@ -109,7 +110,7 @@ class DeliveryTests(TestCase):
     def test_invalid_strategy_and_offline_model_leave_records_untouched(self):
         for raw in (self.reply.replace("客户同意协商", "可以签约"), self.reply.replace('"可以谈"', '"客户明确签字"'),
                     self.reply.replace("false", "true"), None, ""):
-            with patch("apps.practice.skills._ollama_generate", return_value=raw):
+            with patch("apps.practice.model_gateway.LocalModel.generate", return_value=raw):
                 status, _, result = skills.run_skill(self.user, self.matter, self.payload)
             self.assertEqual(status, 200)
             if raw:
@@ -137,12 +138,13 @@ class DeliveryTests(TestCase):
         decision = DecisionRecord.objects.create(matter_id=self.matter, approved_body="分期支付",
             client_instruction="书面确认", lawyer_opinion="内部意见XYZ", status=DecisionRecord.APPROVED)
 
-        def change_plan(prompt, model):
+        def change_plan(prompt, model, *, skill):
+            self.assertEqual(skill, ModelPurpose.DRAFT)
             self.assertNotIn(decision.lawyer_opinion, prompt)
             DecisionRecord.objects.filter(pk=decision.pk).update(status=DecisionRecord.SUSPENDED)
             return "原方案草稿"
 
-        with patch("apps.practice.skills._ollama_generate", side_effect=change_plan):
+        with patch("apps.practice.model_gateway.LocalModel.generate", side_effect=change_plan):
             status, _, data = decisions.draft_decision(self.user, decision.pk)
         self.assertEqual(status, 409)
         self.assertIsNone(data)

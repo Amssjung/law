@@ -4,6 +4,7 @@ from django.urls import include, path
 
 from apps.accounts import manage_views
 from apps.core import views
+from apps.practice.legal_library import library
 
 urlpatterns = [
     path("", views.service_home, name="service-home"),
@@ -35,6 +36,7 @@ urlpatterns = [
     path("manage/audit/", manage_views.audit, name="manage-audit"),
     path("manage/aliases/", manage_views.aliases, name="manage-aliases"),
     path("manage/aliases/change/", manage_views.alias_change, name="manage-alias-change"),
+    path("manage/legal/", library, name="manage-legal"),
     path("manage/model/", manage_views.model_policy, name="manage-model"),
     path("manage/model/purpose/", manage_views.model_purpose, name="manage-model-purpose"),
     path("manage/model/setting/", manage_views.model_setting, name="manage-model-setting"),

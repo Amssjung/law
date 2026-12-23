@@ -1,3 +1,4 @@
+import hashlib
 import os
 import socket
 from datetime import timedelta
@@ -65,17 +66,15 @@ def _claim_job(seen: set[int]) -> ParseJob | None:
         return job
 
 
-def _owns(job: ParseJob) -> bool:
-    return ParseJob.objects.filter(pk=job.pk, status=ParseJob.RUNNING, claimed_by=job.claimed_by).exists()
+def _owned_claim(job):
+    return ParseJob.objects.filter(
+        pk=job.pk, status=ParseJob.RUNNING, claimed_by=job.claimed_by,
+        attempts=job.attempts, claimed_at=job.claimed_at, claimed_at__gte=timezone.now() - LEASE,
+    )
 
 
 def _run_job(job: ParseJob) -> None:
-    if not _owns(job):
-        return
-    refreshed = ParseJob.objects.filter(pk=job.pk, status=ParseJob.RUNNING, claimed_by=job.claimed_by).update(
-        claimed_at=timezone.now()
-    )
-    if refreshed != 1:
+    if not _owned_claim(job).exists():
         return
     material = MaterialRecord.objects.select_related("matter").get(pk=job.material_id)
     if read_material_for_worker(material) is None:
@@ -85,10 +84,17 @@ def _run_job(job: ParseJob) -> None:
     if data is None:
         _fail(job, "找不到原件")
         return
-    if not _owns(job):
+    if hashlib.sha256(data).hexdigest() != material.sha256:
+        _fail(job, "原件摘要不一致")
+        return
+    if not _owned_claim(job).exists():
         return
     try:
-        pages = extract_pages(data, material.content_type)
+        source = material if material.expected_pages else MaterialRecord.objects.filter(
+            pk=material.previous_id, firm=material.firm, matter=material.matter, state=MaterialRecord.HELD,
+        ).first()
+        previous = {p.page_number: p for p in source.pages.all()} if source else {}
+        pages = extract_pages(data, material.content_type, previous)
     except Exception:
         _fail(job, "解析失败")
         return
@@ -102,10 +108,12 @@ def _commit_pages(job: ParseJob, material: MaterialRecord, pages) -> bool:
     """Write pages only while this worker still owns the job, in the same transaction."""
     with transaction.atomic():
         current = ParseJob.objects.select_for_update().get(pk=job.pk)
-        if current.status != ParseJob.RUNNING or current.claimed_by != job.claimed_by:
+        if (current.status != ParseJob.RUNNING or current.claimed_by != job.claimed_by
+                or current.attempts != job.attempts or not current.claimed_at or current.claimed_at != job.claimed_at
+                or current.claimed_at < timezone.now() - LEASE):
             return False
-        fresh = MaterialRecord.objects.select_related("matter").get(pk=material.pk)
-        if read_material_for_worker(fresh) is None:
+        fresh = MaterialRecord.objects.select_for_update(of=("self",)).select_related("matter").get(pk=material.pk)
+        if read_material_for_worker(fresh) is None or fresh.sha256 != material.sha256:
             current.status = ParseJob.CANCELLED
             current.last_error = "材料已不可处理"
             current.save(update_fields=["status", "last_error"])
@@ -124,7 +132,7 @@ def _fail(job: ParseJob, message: str) -> None:
 
 def _settle(job: ParseJob, status: str, message: str) -> int:
     claimed_by = "" if status == ParseJob.PENDING else job.claimed_by
-    return ParseJob.objects.filter(pk=job.pk, status=ParseJob.RUNNING, claimed_by=job.claimed_by).update(
+    return _owned_claim(job).update(
         status=status,
         last_error=message,
         claimed_by=claimed_by,

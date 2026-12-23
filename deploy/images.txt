@@ -7,4 +7,4 @@ docker.m.daocloud.io/library/python@sha256:e7eb637a371cde6969075753238611dfda78d
 docker.m.daocloud.io/library/nginx@sha256:552e7481ca93ffccd046aa658dbbed22caefbc09c66fa7cd247cbb90b8a5c609
 # Built application image
 # Exact built image ID is recorded by offline.py in the release manifest.
-law-firm-agent-app:0.1.0-m7a.1
+law-firm-agent-app:0.1.0-m7c.1

@@ -277,6 +277,11 @@ class M6CardTests(TestCase):
         workbench = self.client.get("/api/v1/workbench/", **self.other)
         titles = [item["title"] for item in workbench.json()["pending_check"]]
         self.assertIn("类案对照需复核", titles)
+        followups = workbench.json()["followups"]["items"]
+        entry = next(item for item in followups if item["matter_id"] == new_id)
+        self.assertIn("card_review", entry["reasons"])
+        self.assertNotIn("card_question", entry["reasons"])
+        self.assertNotIn("样品编号", str(followups))
         self.assertNotIn("示例客户", workbench.content.decode())
 
         card2 = self.publish_card()

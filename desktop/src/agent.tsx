@@ -1,5 +1,11 @@
-import { useEffect, useState } from "react";
+import { Provenance, type Trace } from "@/Provenance";
+import { useEffect, useRef, useState } from "react";
 import { apiRequest, detailOf } from "@/api";
+import { Retrieval } from "@/Retrieval";
+import { DocumentReview } from "@/DocumentReview";
+import { VolumeReview } from "@/VolumeReview";
+import { JointAnalysis } from "@/JointAnalysis";
+import { ReviewMemory } from "@/ReviewMemory";
 import { agentModeLabel, planCanBeConfirmed, signingDraftFor, withSigningDraft, type SigningDraft } from "@/desk";
 
 type Capability = {
@@ -40,6 +46,8 @@ type SigningReview = {
 };
 
 type Decision = {
+  needs_review?: boolean;
+  basis_balance_id?: number | null;
   id: number;
   premise: string;
   options: string;
@@ -123,7 +131,10 @@ function SourceExcerpt({ base, token, item }: { base: string; token: string; ite
   );
 }
 
-export function AgentPanel({ base, token, matterId }: { base: string; token: string; matterId: number }) {
+export function AgentPanel({ base, token, matterId, basisEpoch }: { base: string; token: string; matterId: number; basisEpoch: number }) {
+  const [trace, setTrace] = useState<Trace | null>(null);
+  const [basis, setBasis] = useState("");
+  const generation = useRef(0);
   const [capability, setCapability] = useState<Capability | null>(null);
   const [materials, setMaterials] = useState<MaterialOption[]>([]);
   const [materialId, setMaterialId] = useState("");
@@ -146,13 +157,18 @@ export function AgentPanel({ base, token, matterId }: { base: string; token: str
   const [notice, setNotice] = useState("");
 
   async function load() {
-    const [cap, mats, ideas, decided, notes] = await Promise.all([
+    const version = ++generation.current;
+    setDraft("");
+    const [cap, mats, ideas, decided, notes, report] = await Promise.all([
       apiRequest(base, "/api/v1/agent/capability/", token),
       apiRequest(base, `/api/v1/matters/${matterId}/materials/`, token),
       apiRequest(base, `/api/v1/matters/${matterId}/suggestions/`, token),
       apiRequest(base, `/api/v1/matters/${matterId}/decisions/`, token),
       apiRequest(base, `/api/v1/matters/${matterId}/communications/`, token),
+      apiRequest(base, `/api/v1/matters/${matterId}/provenance/`, token),
     ]);
+    if (version !== generation.current) return;
+    setTrace(report.ok ? report.body as unknown as Trace : null);
     const failed = [cap, mats, ideas, decided, notes].find((result) => !result.ok);
     if (failed) {
       setError(detailOf(failed.body));
@@ -183,7 +199,8 @@ export function AgentPanel({ base, token, matterId }: { base: string; token: str
 
   useEffect(() => {
     void load();
-  }, [matterId]);
+    return () => { ++generation.current; };
+  }, [base, token, matterId, basisEpoch]);
 
   async function runSkill(skill: string, extra: Record<string, string | number> = {}) {
     setError("");
@@ -238,6 +255,7 @@ export function AgentPanel({ base, token, matterId }: { base: string; token: str
     const result = await apiRequest(base, `/api/v1/matters/${matterId}/decisions/`, token, {
       method: "POST",
       body: JSON.stringify({
+        ...(basis ? { basis_balance_id: Number(basis) } : {}),
         premise,
         options,
         change_reason: changeReason,
@@ -251,6 +269,7 @@ export function AgentPanel({ base, token, matterId }: { base: string; token: str
       setError(detailOf(result.body));
       return;
     }
+    setBasis("");
     const compact = instruction.replace(/[\s。．！？，、,.!?;；:：]/g, "");
     setNotice(compact === "可以谈" ? "可以谈尚未形成签约授权。" : "已记下方案。签约要单独登记凭证。");
     await load();
@@ -310,6 +329,7 @@ export function AgentPanel({ base, token, matterId }: { base: string; token: str
         approved_body: approvedBody,
         client_instruction: instruction,
         change_reason: changeReason || "条款已变更",
+        ...(basis ? { basis_balance_id: Number(basis) } : {}),
       }),
     });
     if (!result.ok) {
@@ -317,6 +337,7 @@ export function AgentPanel({ base, token, matterId }: { base: string; token: str
       return;
     }
     setDraft("");
+    setBasis("");
     setNotice("条款已变更，须重新审核。期限提醒仍保留。");
     await load();
   }
@@ -348,12 +369,14 @@ export function AgentPanel({ base, token, matterId }: { base: string; token: str
   }
 
   async function makeDraft(decision: Decision) {
+    const version = generation.current;
     setDraft("");
     const result = await apiRequest(base, `/api/v1/decisions/${decision.id}/draft/`, token, { method: "POST" });
     if (!result.ok) {
       setError(detailOf(result.body));
       return;
     }
+    if (version !== generation.current) return;
     setDraft(typeof result.body.draft === "string" ? result.body.draft : "");
     setNotice(typeof result.body.reason === "string" && result.body.reason ? result.body.reason : "已生成对外草稿。");
   }
@@ -393,6 +416,12 @@ export function AgentPanel({ base, token, matterId }: { base: string; token: str
           整理时间线
         </button>
       </div>
+      <VolumeReview key={`${matterId}-${basisEpoch}`} base={base} token={token} matterId={matterId} />
+      <Retrieval key={matterId} base={base} token={token} matterId={matterId} />
+      {capability?.backend === "off" && <ReviewMemory key={`memory-${matterId}`} base={base} token={token} matterId={matterId} />}
+      {capability && capability.backend !== "off" && (
+        <JointAnalysis base={base} token={token} matterId={matterId} materialId={materialId} page={page} />
+      )}
       <input className="rounded-lg border border-stone-300 px-3 py-2" value={claim} onChange={(event) => setClaim(event.target.value)} placeholder="待核对的主张" />
       <button className="w-fit rounded-lg border border-stone-400 px-3 py-2" type="button" onClick={() => void runSkill("evidence", { claim })}>
         分析证据
@@ -436,6 +465,8 @@ export function AgentPanel({ base, token, matterId }: { base: string; token: str
             : "客户指示本身不会变成签约授权，签约要单独登记凭证。"}
         </p>
       ) : null}
+      {trace ? <Provenance data={trace} value={basis} select={setBasis} refresh={() => void load()} /> :
+        <button type="button" onClick={() => void load()}>重新读取来源与影响</button>}
       <input className="rounded-lg border border-stone-300 px-3 py-2" value={premise} onChange={(event) => setPremise(event.target.value)} placeholder="原方案前提" />
       <textarea className="rounded-lg border border-stone-300 px-3 py-2" value={options} onChange={(event) => setOptions(event.target.value)} placeholder="备选方案" />
       <input className="rounded-lg border border-stone-300 px-3 py-2" value={changeReason} onChange={(event) => setChangeReason(event.target.value)} placeholder="变更原因" />
@@ -455,6 +486,8 @@ export function AgentPanel({ base, token, matterId }: { base: string; token: str
           <p>
             {decision.status === "approved" ? "已确认" : decision.status === "suspended" ? "已暂停" : "待审核"} · {decision.approved_body || "尚未写明方案"}
           </p>
+          {decision.basis_balance_id && <p>方案 #{decision.id} · 引用核算 #{decision.basis_balance_id}</p>}
+          {decision.needs_review && <p className="font-semibold text-red-800">依据已失效，方案及关联草稿须复核。原决定和授权记录保留。</p>}
           {decision.premise ? <p className="text-stone-600">前提：{decision.premise}</p> : null}
           {decision.options ? <p className="text-stone-600">备选方案：{decision.options}</p> : null}
           {decision.client_instruction ? <p className="text-stone-600">客户指示：{decision.client_instruction}</p> : null}
@@ -475,17 +508,17 @@ export function AgentPanel({ base, token, matterId }: { base: string; token: str
           ))}
           {decision.fresh_instruction_required ? <p className="text-stone-700">条款已变更，须取得新的客户指示。</p> : null}
           <div className="mt-2 flex flex-wrap gap-2">
-            {decision.status === "pending" && planCanBeConfirmed(decision.client_instruction) && !decision.fresh_instruction_required ? (
+            {!decision.needs_review && decision.status === "pending" && planCanBeConfirmed(decision.client_instruction) && !decision.fresh_instruction_required ? (
               <button className="rounded-lg border border-stone-400 px-2 py-1" type="button" onClick={() => void approve(decision)}>
                 确认这个方案
               </button>
             ) : null}
-            {decision.status === "pending" ? (
+            {!decision.needs_review && decision.status === "pending" ? (
               <button className="rounded-lg border border-stone-400 px-2 py-1" type="button" onClick={() => void replaceInstruction(decision)}>
                 更新客户指示
               </button>
             ) : null}
-            {decision.status !== "suspended" ? (
+            {!decision.needs_review && decision.status !== "suspended" ? (
               <button className="rounded-lg border border-stone-400 px-2 py-1" type="button" onClick={() => void saveExecution(decision)}>
                 记下执行凭证
               </button>
@@ -516,7 +549,7 @@ export function AgentPanel({ base, token, matterId }: { base: string; token: str
                   value={signingDraftFor(signingDrafts, decision.id).validUntil}
                   onChange={(event) => patchSigningDraft(decision.id, { validUntil: event.target.value })}
                 />
-                <button className="rounded-lg border border-stone-400 px-2 py-1" type="button" onClick={() => void authorize(decision, "granted")}>
+                <button className="rounded-lg border border-stone-400 px-2 py-1" type="button" disabled={decision.needs_review} onClick={() => void authorize(decision, "granted")}>
                   授权成立
                 </button>
                 <button className="rounded-lg border border-stone-400 px-2 py-1" type="button" onClick={() => void authorize(decision, "rejected")}>
@@ -534,15 +567,25 @@ export function AgentPanel({ base, token, matterId }: { base: string; token: str
                 <button className="rounded-lg border border-stone-400 px-2 py-1" type="button" onClick={() => void revise(decision)}>
                   条款有变，重新审核
                 </button>
-                <button className="rounded-lg border border-stone-400 px-2 py-1" type="button" onClick={() => void makeDraft(decision)}>
+                <button className="rounded-lg border border-stone-400 px-2 py-1" type="button" disabled={decision.needs_review} onClick={() => void makeDraft(decision)}>
                   生成对外草稿
                 </button>
               </>
             ) : null}
           </div>
+          <DocumentReview key={`${matterId}-${decision.id}-${decision.record_version}-${decision.needs_review}`}
+            base={base} token={token} id={decision.id} />
         </article>
       ))}
-      {draft ? <p className="text-sm">对外草稿：{draft}</p> : null}
+      {draft && <div className="space-y-2 text-sm">
+        <p>对外草稿：{draft}</p>
+        <details>
+          <summary className="cursor-pointer">临时改写草稿</summary>
+          <p>仅在本窗口编辑，关闭案件或刷新后可能丢失。改写内容不会保存到记忆或发送。</p>
+          <textarea key={draft} aria-label="临时改写草稿" className="min-h-32 w-full rounded border p-2"
+            defaultValue={draft} autoComplete="off" spellCheck={false} />
+        </details>
+      </div>}
     </section>
   );
 }

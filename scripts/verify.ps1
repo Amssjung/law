@@ -50,5 +50,5 @@ uv run --locked --env-file .env.test python manage.py makemigrations --check --d
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 uv run --locked --env-file .env.test python manage.py migrate --settings=config.settings_test
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-uv run --locked --env-file .env.test python manage.py test tests.unit tests.integration tests.e2e --settings=config.settings_test
+uv run --locked --env-file .env.test python manage.py test tests.unit tests.integration tests.e2e scripts.ai0.test_offline scripts.ai0.test_lab scripts.ai14.test_score scripts.ai14.test_source --settings=config.settings_test
 exit $LASTEXITCODE

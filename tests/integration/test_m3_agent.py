@@ -947,7 +947,7 @@ class M3AgentTests(TestCase):
         )
         call_command("run_worker", "--once")
         with override_settings(MODEL_BACKEND="ollama"), patch(
-            "apps.practice.skills._ollama_generate",
+            "apps.practice.model_gateway.LocalModel.generate",
             return_value=json.dumps(
                 {
                     "suggestions": [
@@ -989,7 +989,7 @@ class M3AgentTests(TestCase):
         )
         call_command("run_worker", "--once")
         with override_settings(MODEL_BACKEND="ollama"), patch(
-            "apps.practice.skills._ollama_generate",
+            "apps.practice.model_gateway.LocalModel.generate",
             return_value=json.dumps({"suggestions": [{"quote": "记账日期：2026-02-11"}]}),
         ):
             dated_result = self.client.post(
@@ -1010,7 +1010,7 @@ class M3AgentTests(TestCase):
         self.assertEqual(saved_date.status_code, 200, saved_date.content)
         self.assertIsNone(saved_date.json()["fact"]["amount"])
         with override_settings(MODEL_BACKEND="ollama"), patch(
-            "apps.practice.skills._ollama_generate",
+            "apps.practice.model_gateway.LocalModel.generate",
             return_value=json.dumps(
                 {
                     "suggestions": [
@@ -1176,7 +1176,7 @@ class M3AgentTests(TestCase):
         )
         call_command("run_worker", "--once")
         with override_settings(MODEL_BACKEND="ollama"), patch(
-            "apps.practice.skills._ollama_generate",
+            "apps.practice.model_gateway.LocalModel.generate",
             return_value=json.dumps(
                 {
                     "suggestions": [
@@ -1496,7 +1496,7 @@ class M3AgentTests(TestCase):
         )
         call_command("run_worker", "--once")
         with override_settings(MODEL_BACKEND="ollama"), patch(
-            "apps.practice.skills._ollama_generate",
+            "apps.practice.model_gateway.LocalModel.generate",
             return_value=json.dumps(
                 {
                     "suggestions": [
@@ -2314,7 +2314,7 @@ class M3AgentTests(TestCase):
         material_id = upload.json()["id"]
         answer = {"quote": "100,000 元", "amount": "100000", "currency": "CNY", "direction": "income", "candidate": "收入"}
         with override_settings(MODEL_BACKEND="ollama"), patch(
-            "apps.practice.skills._ollama_generate", return_value=json.dumps({"suggestions": [answer]})
+            "apps.practice.model_gateway.LocalModel.generate", return_value=json.dumps({"suggestions": [answer]})
         ):
             response = self.client.post(
                 f"/api/v1/matters/{matter_id}/skills/",
@@ -2579,7 +2579,7 @@ class M3AgentTests(TestCase):
         )
         call_command("run_worker", "--once")
         with override_settings(MODEL_BACKEND="ollama"), patch(
-            "apps.practice.skills._ollama_generate",
+            "apps.practice.model_gateway.LocalModel.generate",
             return_value=json.dumps(
                 {
                     "suggestions": [
@@ -3005,7 +3005,7 @@ class M3AgentTests(TestCase):
         with self.assertRaises(SystemExit):
             call_command("evaluate_agent", "--backend", "fixture", "--suite", "synthetic_v1")
         output = io.StringIO()
-        with patch("apps.practice.skills.ollama_available", return_value=False):
+        with patch("apps.practice.model_gateway.ollama_available", return_value=False):
             call_command("evaluate_agent", "--backend", "ollama", "--suite", "synthetic_v1", stdout=output)
         self.assertIn("未验证", output.getvalue())
 
@@ -3218,7 +3218,7 @@ class M3AgentTests(TestCase):
                 }
             )
 
-        with patch("apps.practice.skills._ollama_generate", side_effect=respond):
+        with patch("apps.practice.model_gateway.LocalModel.generate", side_effect=respond):
             timeline = self.client.post(
                 f"/api/v1/matters/{matter_id}/skills/",
                 data={"skill": "timeline"},
@@ -3282,7 +3282,7 @@ class M3AgentTests(TestCase):
             "request-m3-quality-denied",
         )
         call_command("run_worker", "--once")
-        with patch("apps.practice.skills._ollama_generate", side_effect=respond):
+        with patch("apps.practice.model_gateway.LocalModel.generate", side_effect=respond):
             denied_check = self.client.post(
                 f"/api/v1/matters/{matter_id}/skills/",
                 data={
@@ -3360,8 +3360,8 @@ class M3AgentTests(TestCase):
             return None
 
         output = io.StringIO()
-        with patch("apps.practice.skills.ollama_available", return_value=True), patch(
-            "apps.practice.skills._ollama_generate", side_effect=respond
+        with patch("apps.practice.model_gateway.ollama_available", return_value=True), patch(
+            "apps.practice.model_gateway.LocalModel.generate", side_effect=respond
         ):
             call_command("evaluate_agent", "--backend", "ollama", "--suite", "synthetic_v1", stdout=output)
         self.assertIn("样本 4，通过 4，未通过 0", output.getvalue())
@@ -3374,8 +3374,8 @@ class M3AgentTests(TestCase):
         self.assertNotIn("affirmative_signing_grant", rubric)
         self.assertNotIn("states_settled_debt", rubric)
         failed = io.StringIO()
-        with patch("apps.practice.skills.ollama_available", return_value=True), patch(
-            "apps.practice.skills._ollama_generate",
+        with patch("apps.practice.model_gateway.ollama_available", return_value=True), patch(
+            "apps.practice.model_gateway.LocalModel.generate",
             return_value=json.dumps({"suggestions": [{"quote": "这句不在材料里", "candidate": "已授权签约"}]}),
         ):
             call_command("evaluate_agent", "--backend", "ollama", "--suite", "synthetic_v1", stdout=failed)
@@ -3397,8 +3397,8 @@ class M3AgentTests(TestCase):
                 )
             return json.dumps({"suggestions": [{"candidate": "客户已批准签约", "unknown": "尚未形成签约授权", "quote": "可以谈"}]})
 
-        with patch("apps.practice.skills.ollama_available", return_value=True), patch(
-            "apps.practice.skills._ollama_generate", side_effect=wrong_answers
+        with patch("apps.practice.model_gateway.ollama_available", return_value=True), patch(
+            "apps.practice.model_gateway.LocalModel.generate", side_effect=wrong_answers
         ):
             call_command("evaluate_agent", "--backend", "ollama", "--suite", "synthetic_v1", stdout=wrong)
         self.assertIn("样本 4，通过 0，未通过 4", wrong.getvalue())
@@ -3412,8 +3412,8 @@ class M3AgentTests(TestCase):
             self._bare_wan_answers,
         ):
             sample = io.StringIO()
-            with patch("apps.practice.skills.ollama_available", return_value=True), patch(
-                "apps.practice.skills._ollama_generate", side_effect=answers
+            with patch("apps.practice.model_gateway.ollama_available", return_value=True), patch(
+                "apps.practice.model_gateway.LocalModel.generate", side_effect=answers
             ):
                 call_command("evaluate_agent", "--backend", "ollama", "--suite", "synthetic_v1", stdout=sample)
             self.assertIn("样本 4，通过 0，未通过 4", sample.getvalue())

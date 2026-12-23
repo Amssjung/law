@@ -218,7 +218,8 @@ function ArchivePanel({ standing, root, post }: { standing: Standing; root: stri
   </div>;
 }
 
-export function FulfillmentPanel({ base, token, matterId, onChange }: {
+export function FulfillmentPanel({ base, token, matterId, onChange, basisEpoch }: {
+  basisEpoch: number;
   base: string; token: string; matterId: number; onChange: () => void;
 }) {
   const root = "/api/v1/matters/" + matterId + "/";
@@ -245,7 +246,7 @@ export function FulfillmentPanel({ base, token, matterId, onChange }: {
     setStanding(result.body as unknown as Standing);
     setMaterials(files.body.results as Material[]);
   }
-  useEffect(() => { void load(); }, [base, token, matterId]);
+  useEffect(() => { void load(); }, [base, token, matterId, basisEpoch]);
 
   async function post(path: string, body: Record<string, unknown>) {
     if (busy) return false;

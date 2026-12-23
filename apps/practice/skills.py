@@ -2,17 +2,17 @@ import json
 import re
 from datetime import date
 from decimal import Decimal
-from urllib.error import URLError
-from urllib.request import Request, urlopen
 
 from django.conf import settings
 from django.db import transaction
 from django.db.models import Q
 
 from apps.accounts.audit import record_audit
-from apps.accounts.models import User
+from apps.practice import model_gateway as gateway
 from apps.practice.access import HIDDEN, matter_for_member
-from apps.practice.model_output import model_prompt, output_schema, valid_response
+from apps.practice.model_access import ModelAccess, active_actor, current_materials
+from apps.practice.model_output import model_prompt
+from apps.practice.coverage import complete
 from apps.practice.models import (
     FactStatement,
     MaterialPage,
@@ -24,21 +24,16 @@ from apps.practice.models import (
     SkillSuggestion,
 )
 
-SKILL_VERSION = "m3-2"
+SKILL_VERSION = "ai1-1"
 PROMPT_VERSION = "m3-prompt-2"
-PURPOSES = (
-    ModelPurpose.FACT,
-    ModelPurpose.TIMELINE,
-    ModelPurpose.EVIDENCE,
-    ModelPurpose.STRATEGY,
-    ModelPurpose.DRAFT,
-)
+PURPOSES = gateway.PURPOSES
 PURPOSE_LABELS = {
     ModelPurpose.FACT: "事实提取",
     ModelPurpose.TIMELINE: "时间线整理",
     ModelPurpose.EVIDENCE: "证据分析",
     ModelPurpose.STRATEGY: "策略复评",
     ModelPurpose.DRAFT: "对外草稿",
+    ModelPurpose.EMBEDDING: "本地向量检索（qwen3-embedding:0.6b）",
 }
 DISABLED_MODEL = "模型已停用，请改用人工录入"
 DISABLED_PURPOSE = "这项用途已停用，请改用人工录入"
@@ -119,7 +114,6 @@ SERIAL_CURRENCY = "同一流水号的币种不一致，请人工核对"
 SERIAL_DATE = "同一流水号的记账日期不一致，请人工核对"
 SERIAL_INCOMPLETE = "流水号无法完整识别，请人工核对"
 _DATE_TOKEN = re.compile(r"\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日")
-MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
 SKILL_KIND = {
     ModelPurpose.FACT: "fact",
     ModelPurpose.TIMELINE: "event",
@@ -138,11 +132,15 @@ def capability_for(user) -> dict:
     purposes = []
     for purpose in PURPOSES:
         policy = ensure_purpose(user.firm, purpose)
-        enabled = backend != "off" and policy.enabled
+        enabled = backend in {"fixture", "ollama"} and policy.enabled and policy.retention in gateway.RETENTIONS
+        if backend == "ollama" and (not gateway.local_endpoint() or not gateway.local_name(setting.allowed_model or settings.OLLAMA_MODEL)):
+            enabled = False
         if backend == "off":
             reason = DISABLED_MODEL
         elif not policy.enabled:
             reason = DISABLED_PURPOSE
+        elif not enabled:
+            reason = gateway.MANUAL
         else:
             reason = ""
         purposes.append(
@@ -166,7 +164,7 @@ def capability_for(user) -> dict:
 
 def purpose_rows(user) -> list[dict]:
     rows = []
-    for purpose in PURPOSES:
+    for purpose in (*PURPOSES, ModelPurpose.EMBEDDING):
         policy = ensure_purpose(user.firm, purpose)
         rows.append(
             {
@@ -182,7 +180,7 @@ def purpose_rows(user) -> list[dict]:
 
 
 def set_purpose(user, purpose: str, enabled: bool):
-    if purpose not in PURPOSES:
+    if purpose not in (*PURPOSES, ModelPurpose.EMBEDDING):
         return False
     policy = ensure_purpose(user.firm, purpose)
     policy.enabled = enabled
@@ -203,7 +201,7 @@ def set_retention(user, purpose: str, retention: str) -> bool:
 
 def set_allowed_model(user, name: str) -> bool:
     cleaned = name.strip()
-    if cleaned and MODEL_NAME_RE.fullmatch(cleaned) is None:
+    if cleaned and not gateway.local_name(cleaned):
         return False
     setting = ensure_model_setting(user.firm)
     setting.allowed_model = cleaned
@@ -218,14 +216,15 @@ def allowed_model_name(firm) -> str:
 
 
 def retention_label(value: str) -> str:
-    return RETENTION_LABELS.get(value, RETENTION_LABELS[ModelPurpose.SUGGESTION])
+    return RETENTION_LABELS.get(value, "留存策略未知，已停用模型处理")
 
 
 def ensure_purpose(firm, purpose: str) -> ModelPurpose:
     policy, _created = ModelPurpose.objects.get_or_create(
         firm=firm,
         purpose=purpose,
-        defaults={"enabled": True, "retention": ModelPurpose.SUGGESTION},
+        defaults={"enabled": False, "retention": ModelPurpose.METRICS} if purpose == ModelPurpose.EMBEDDING
+        else {"enabled": True, "retention": ModelPurpose.SUGGESTION},
     )
     return policy
 
@@ -235,7 +234,9 @@ def ensure_model_setting(firm) -> ModelSetting:
     return setting
 
 
-def run_skill(user, matter_id: int, payload: dict):
+def run_skill(user, matter_id: int, payload: dict, *, session=None):
+    if not active_actor(user, session):
+        return 404, HIDDEN, None
     matter = matter_for_member(user, matter_id)
     if matter is None:
         return 404, HIDDEN, None
@@ -252,7 +253,7 @@ def run_skill(user, matter_id: int, payload: dict):
     if skill not in {ModelPurpose.FACT, ModelPurpose.TIMELINE, ModelPurpose.EVIDENCE, ModelPurpose.STRATEGY}:
         return 400, "请选择一项技能", None
     policy = ensure_purpose(matter.firm, skill)
-    keep_links = policy.retention != ModelPurpose.METRICS
+    keep_links = policy.retention == ModelPurpose.SUGGESTION
     backend = settings.MODEL_BACKEND
     material = None
     page_number = _positive_int(payload.get("source_page"))
@@ -260,65 +261,54 @@ def run_skill(user, matter_id: int, payload: dict):
         material = _held_material(matter, payload.get("source_material_id"))
         if material is None:
             return 404, HIDDEN, None
-    if backend == "off" or not policy.enabled:
-        reason = DISABLED_MODEL if backend == "off" else DISABLED_PURPOSE
+    if (backend not in {"fixture", "ollama"} or not policy.enabled
+            or policy.retention not in gateway.RETENTIONS):
+        reason = DISABLED_MODEL if backend == "off" else (DISABLED_PURPOSE if not policy.enabled else gateway.MANUAL)
         run = _save_run(user, matter, skill, backend, SkillRun.DISABLED, False, material, page_number, keep_links)
         return 200, "", _run_payload(run, [], reason)
+    access = ModelAccess(user, session, matter, policy, allowed_model_name(matter.firm))
     pages, page_error = _pages_for(matter, material, page_number, skill)
     if page_error is not None:
         return page_error
-    if backend == "fixture":
-        drafts = _fixture_drafts(skill, pages, str(payload.get("claim") or ""), str(payload.get("client_instruction") or ""))
-        simulated = True
-        status = SkillRun.COMPLETED
-    elif backend == "ollama":
-        model_name = allowed_model_name(matter.firm)
-        drafts, failed = _ollama_drafts(
-            skill,
-            pages,
-            str(payload.get("claim") or ""),
-            str(payload.get("client_instruction") or ""),
-            model_name,
-        )
-        # 推理可能耗时数十秒，不能沿用调用前的授权或放宽原留存限制。
-        current = matter_for_member(user, matter_id)
-        if current is None or current.status != PotentialMatter.FILED:
-            return 404, HIDDEN, None
-        current_policy = ModelPurpose.objects.filter(pk=policy.pk, enabled=True).first()
-        if current_policy is None or model_name != allowed_model_name(current.firm):
-            return 403, "模型或用途授权已变更，请重新核对", None
-        if not User.objects.filter(pk=user.pk, is_active=True, firm_id=current.firm_id).exists():
-            return 404, HIDDEN, None
-        source_ids = {page.material_id for page in pages}
-        if source_ids and MaterialRecord.objects.filter(
-            pk__in=source_ids, matter=current, state=MaterialRecord.HELD
-        ).count() != len(source_ids):
-            return 404, HIDDEN, None
-        if current_policy.retention == ModelPurpose.METRICS:
-            policy = current_policy
-            keep_links = False
-        if failed:
-            run = _save_run(
-                user, matter, skill, backend, SkillRun.UNAVAILABLE, False, material, page_number, keep_links
-            )
-            return 200, "", _run_payload(run, [], UNAVAILABLE)
-        simulated = False
-        status = SkillRun.COMPLETED
-    else:
-        run = _save_run(user, matter, skill, backend, SkillRun.DISABLED, False, material, page_number, keep_links)
-        return 200, "", _run_payload(run, [], DISABLED_MODEL)
-    run = _save_run(user, matter, skill, backend, status, simulated, material, page_number, keep_links)
-    keep_text = policy.retention != ModelPurpose.METRICS
-    saved = [_store_suggestion(run, matter, item) for item in drafts] if keep_text else []
-    if keep_links:
-        record_audit(user, "skill.run", "生成了候选建议", target_type="skill_run", target_id=run.id)
-    else:
-        record_audit(user, "skill.run", "生成了候选建议", firm=matter.firm, anonymous=True)
-    payload_out = _run_payload(run, saved, "")
-    if not keep_text:
-        payload_out["suggestions"] = [_ephemeral_payload(item) for item in drafts]
-        payload_out["retention"] = retention_label(policy.retention)
-    return 200, "", payload_out
+    claim = str(payload.get("claim") or "")
+    instruction = str(payload.get("client_instruction") or "")
+    simulated = backend == "fixture"
+    failed = False
+    reason = ""
+    try:
+        if simulated:
+            drafts = _fixture_drafts(skill, pages, claim, instruction)
+        else:
+            prompt = model_prompt(skill, [(p.page_number, p.text or "") for p in pages], claim, instruction)
+            request = gateway.ModelRequest(skill, "case", policy.retention, access.model, prompt)
+            result = gateway.invoke(request, lambda: access.check_pages(pages))
+            drafts, failed = _model_drafts(skill, pages, claim, instruction, result.text)
+            if failed:
+                reason = gateway.MANUAL if result.status == "blocked" else UNAVAILABLE
+
+        # 推理不占用数据库事务。仅在写入前锁定并复查当前权限、版本和留存策略。
+        with transaction.atomic():
+            from apps.practice.fulfillment import lock_for_write
+
+            blocked = lock_for_write(matter)
+            if blocked:
+                return blocked
+            access.check_pages(pages, lock=True)
+            keep_links = access.retention == ModelPurpose.SUGGESTION
+            status = SkillRun.UNAVAILABLE if failed else SkillRun.COMPLETED
+            run = _save_run(user, matter, skill, backend, status, simulated, material, page_number, keep_links)
+            if failed:
+                return 200, "", _run_payload(run, [], reason)
+            saved = [_store_suggestion(run, matter, item) for item in drafts] if keep_links else []
+            record_audit(user, "skill.run", "生成了候选建议", target_type="skill_run", target_id=run.id,
+                         firm=matter.firm, anonymous=not keep_links)
+            payload_out = _run_payload(run, saved, "")
+            if not keep_links:
+                payload_out["suggestions"] = [_ephemeral_payload(item) for item in drafts]
+                payload_out["retention"] = retention_label(access.retention)
+            return 200, "", payload_out
+    except gateway.AccessChanged as change:
+        return change.response
 
 
 def list_suggestions(user, matter_id: int):
@@ -331,11 +321,11 @@ def list_suggestions(user, matter_id: int):
 
 def _visible_suggestions(matter):
     return SkillSuggestion.objects.filter(matter=matter).filter(
-        Q(material__isnull=True) | Q(material__matter=matter, material__state=MaterialRecord.HELD)
+        Q(material__isnull=True) | Q(material__in=current_materials(matter))
     )
 
 
-def accept_suggestion(user, suggestion_id: int):
+def accept_suggestion(user, suggestion_id: int, *, session=None):
     suggestion = SkillSuggestion.objects.select_related("matter", "material").filter(pk=suggestion_id).first()
     if suggestion is None or matter_for_member(user, suggestion.matter_id) is None:
         return 404, HIDDEN, None
@@ -358,11 +348,22 @@ def accept_suggestion(user, suggestion_id: int):
         current = SkillSuggestion.objects.select_for_update().get(pk=suggestion.id)
         if current.status != SkillSuggestion.PROPOSED:
             return 409, "这条建议已经采纳", None
+        if (not active_actor(user, session) or matter_for_member(user, current.matter_id) is None
+                or not _visible_suggestions(current.matter).filter(pk=current.pk).exists()):
+            return 404, HIDDEN, None
+        if current.material_id and (current.material_version != current.material.version_number
+                                    or not quote_on_page(_page_text_for_suggestion(current), current.support_quote)):
+            return 409, "来源已变更，请重新核对", None
+        if not ModelPurpose.objects.filter(firm_id=user.firm_id, purpose=current.run.skill, enabled=True,
+                                           retention__in=gateway.RETENTIONS).exists():
+            return 403, "模型用途授权已变更，请人工核对", None
+        if current.relation == "contradict" or current.supports is False:
+            return 400, "引文与结论不一致，请人工核对", None
         blocked = _block_accept(current)
         if blocked is not None:
             return 400, blocked, None
         fact = FactStatement.objects.create(
-            matter_id=current.matter_id,
+            matter_id=current.matter_id, accepted_from=current,
             body=current.candidate or current.support_quote,
             amount=current.amount,
             currency=_currency_token(current.currency),
@@ -439,15 +440,6 @@ def unsupported_parts(claim: str, source: str) -> list[str]:
 def negotiation_only(instruction: str) -> bool:
     compact = re.sub(r"[\s。！？，、.!?]", "", instruction or "")
     return compact == "可以谈"
-
-
-def ollama_available() -> bool:
-    url = settings.OLLAMA_BASE_URL.rstrip("/") + "/api/tags"
-    try:
-        with urlopen(url, timeout=2) as response:
-            return response.status == 200
-    except (URLError, TimeoutError, OSError):
-        return False
 
 
 def _fixture_drafts(skill: str, pages: list[MaterialPage], claim: str, instruction: str) -> list[dict]:
@@ -656,10 +648,15 @@ def fixture_draft(source: str) -> str:
     return f"协议要点：{body}"
 
 
-def _ollama_drafts(skill: str, pages: list[MaterialPage], claim: str, instruction: str, model_name: str):
+def _asserts_completion(candidate, quote):
+    # AI-0 反例。仅拦截明确的时态跳变，其余候选仍须由人核实。
+    planned = re.search(r"预计|拟于|计划|将(?:于|按|在|予以)|若.+则|如果", quote)
+    completed = r"已(?:经)?(?:完成|赔偿|支付|交付|履行|结清|到账|退还)"
+    return bool(planned and re.search(completed, candidate) and not re.search(completed, quote))
+
+
+def _model_drafts(skill, pages, claim, instruction, raw):
     kind = SKILL_KIND[skill]
-    prompt = model_prompt(skill, [(p.page_number, p.text or "") for p in pages], claim, instruction)
-    raw = _ollama_generate(prompt, model_name, skill=skill)
     if not raw:
         return [], True
     try:
@@ -721,6 +718,9 @@ def _ollama_drafts(skill: str, pages: list[MaterialPage], claim: str, instructio
         if page is None:
             drafts.append(_refused(MISSING_QUOTE, kind, _cited_page(pages, item.get("page") or item.get("page_number"))))
             continue
+        if kind in {"fact", "event"} and _asserts_completion(candidate, quote):
+            drafts.append(_refused("引文仅有计划或条件，不能据此确认已履行，请人工核对", kind, page))
+            continue
         occurred = ""
         if kind == "event":
             raw_date = str(item.get("occurred_on") or "")
@@ -759,33 +759,6 @@ def _ollama_drafts(skill: str, pages: list[MaterialPage], claim: str, instructio
             )
         )
     return drafts, False
-
-
-def _ollama_generate(prompt: str, model_name: str = "", *, skill: str = "") -> str | None:
-    url = settings.OLLAMA_BASE_URL.rstrip("/") + "/api/generate"
-    body = json.dumps(
-        {
-            "model": model_name or settings.OLLAMA_MODEL,
-            "prompt": prompt,
-            "stream": False,
-            **({"format": output_schema(skill)} if skill else {}),
-            "options": {"temperature": 0},
-            "think": False,
-        }
-    ).encode("utf-8")
-    request = Request(url, data=body, headers={"Content-Type": "application/json"})
-    try:
-        with urlopen(request, timeout=60) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-    except (URLError, TimeoutError, OSError, json.JSONDecodeError, UnicodeDecodeError):
-        return None
-    text = payload.get("response") if isinstance(payload, dict) else None
-    if not isinstance(text, str) or payload.get("done_reason") == "length":
-        return "" if skill else None
-    if skill and not valid_response(text, skill):
-        # 区分模型已返回但格式不合格，和根本没有得到响应。
-        return ""
-    return text
 
 
 def _item(
@@ -927,18 +900,24 @@ def _pages_for(matter, material, page_number, skill):
     if skill in {ModelPurpose.FACT, ModelPurpose.EVIDENCE}:
         if material is None or page_number is None:
             return None, (400, "请指定材料和页码", None)
-        page = MaterialPage.objects.filter(material=material, page_number=page_number).first()
+        page = MaterialPage.objects.select_related("material").filter(material=material, page_number=page_number).first()
         if page is None:
             if material.parse_status in {"", MaterialRecord.PARSE_PENDING}:
                 return None, (400, "来源页还没有解析完成，不能生成建议", None)
             return None, (400, "这份材料没有这一页，不能生成建议", None)
+        if page.status != MaterialPage.EXTRACTED:
+            return None, (400, "来源页待核，请先查阅原件", None)
         return [page], None
     if skill == ModelPurpose.TIMELINE:
         pages = list(
-            MaterialPage.objects.filter(material__matter=matter, material__state=MaterialRecord.HELD).order_by("material_id", "page_number")
+            MaterialPage.objects.select_related("material").filter(
+                material__in=current_materials(matter),
+            ).order_by("material_id", "page_number")
         )
         if not pages:
             return None, (400, "还没有解析完成的页面", None)
+        if not complete(current_materials(matter), pages):
+            return None, (400, "材料存在未读或待核页面，请先核对覆盖清单", None)
         return pages, None
     return [], None
 
@@ -947,7 +926,7 @@ def _held_material(matter, raw_id):
     material_id = _positive_int(raw_id)
     if material_id is None:
         return None
-    return MaterialRecord.objects.filter(pk=material_id, matter=matter, state=MaterialRecord.HELD).first()
+    return current_materials(matter).filter(pk=material_id).first()
 
 
 def _positive_int(value):
@@ -1629,7 +1608,7 @@ def _page_text_for_suggestion(suggestion) -> str:
     if not suggestion.material_id or not suggestion.page_number:
         return ""
     page = MaterialPage.objects.filter(material_id=suggestion.material_id, page_number=suggestion.page_number).first()
-    return page.text if page is not None else ""
+    return page.text if page is not None and page.status == MaterialPage.EXTRACTED else ""
 
 
 def _block_accept(suggestion) -> str | None:

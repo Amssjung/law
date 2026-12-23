@@ -134,6 +134,7 @@ def _candidate_lawyers(matter: PotentialMatter, viewer=None) -> list[dict]:
         User.objects.filter(
             firm_id=matter.firm_id,
             memberships__team_id=matter.team_id,
+            is_active=True,
             groups__name__in=(LAWYER, OTHER_LAWYER),
         )
         .distinct()
@@ -320,7 +321,8 @@ def _open_case(matter: PotentialMatter, responsible, requester, snapshot: dict) 
         ]
     )
     _grant_case(matter, responsible, LAWYER)
-    if requester.id != responsible.id and (has_role(requester, ASSISTANT) or is_lawyer(requester)):
+    if (requester.id != responsible.id and requester.is_active and requester.firm_id == matter.firm_id
+            and is_team_member(requester, matter) and (has_role(requester, ASSISTANT) or is_lawyer(requester))):
         role_name = ASSISTANT if has_role(requester, ASSISTANT) else (LAWYER if has_role(requester, LAWYER) else OTHER_LAWYER)
         _grant_case(matter, requester, role_name)
 
@@ -328,7 +330,7 @@ def _open_case(matter: PotentialMatter, responsible, requester, snapshot: dict) 
 def _responsible_lawyer(matter: PotentialMatter, lawyer_id: int | None):
     if lawyer_id is None:
         return None
-    lawyer = User.objects.filter(pk=lawyer_id, firm_id=matter.firm_id).first()
+    lawyer = User.objects.filter(pk=lawyer_id, firm_id=matter.firm_id, is_active=True).first()
     if lawyer is None or not is_lawyer(lawyer) or not is_team_member(lawyer, matter):
         return None
     return lawyer
@@ -401,10 +403,11 @@ def analogous_cases(user, matter_id: int, payload=None) -> tuple[int, str, dict 
 
 
 def visible_reviews(user):
-    query = Q(requested_by=user) | Q(responsible_lawyer=user)
+    # 历史申请中的身份不能替代当前阅卷权。冲突审核人仍可处理本所跨团队接谈。
+    query = (Q(requested_by=user) | Q(responsible_lawyer=user)) & Q(matter_id__in=visible_matters(user).values("pk"))
     if has_role(user, REVIEWER) and user.firm_id is not None:
-        query = query | Q(firm_id=user.firm_id)
-    return ReviewEvent.objects.filter(query).select_related("matter", "responsible_lawyer").distinct()
+        query |= Q(kind=ReviewEvent.CONFLICT) & ~Q(matter__status=PotentialMatter.FILED)
+    return ReviewEvent.objects.filter(query, firm_id=user.firm_id).select_related("matter", "responsible_lawyer").distinct()
 
 
 def review_payload(review: ReviewEvent, user) -> dict:
@@ -479,6 +482,8 @@ def decide_review(
     if decision == "return" and not _text(return_reason):
         return 400, "请填写退回原因", None
     matter = review.matter
+    if review.kind == ReviewEvent.FILE_CASE and _responsible_lawyer(matter, review.responsible_lawyer_id) is None:
+        return 403, "承办资格已变化，请重新指定承办律师", None
     if decision == "approve" and review.kind == ReviewEvent.FILE_CASE:
         if (
             matter.status != PotentialMatter.CLEARED
@@ -542,7 +547,7 @@ def withdraw_filing(user, review_id: int) -> tuple[int, str, dict | None]:
 
 def _can_see_review(user, review: ReviewEvent) -> bool:
     if review.requested_by_id == user.id or review.responsible_lawyer_id == user.id:
-        return True
+        return can_view_matter(user, review.matter)
     return has_role(user, REVIEWER) and review.firm_id == user.firm_id
 
 
@@ -551,7 +556,8 @@ def _pending_reviews(user):
     if has_role(user, REVIEWER) and user.firm_id is not None:
         query = Q(firm_id=user.firm_id, kind=ReviewEvent.CONFLICT)
     if is_lawyer(user):
-        query = query | Q(kind=ReviewEvent.FILE_CASE, responsible_lawyer=user)
+        query |= Q(kind=ReviewEvent.FILE_CASE, responsible_lawyer=user, firm_id=user.firm_id,
+                   matter_id__in=visible_matters(user).values("pk"))
     return (
         ReviewEvent.objects.filter(query, status=ReviewEvent.PENDING)
         .exclude(requested_by=user)
@@ -591,10 +597,10 @@ def deadline_reminders(matters, today=None) -> list[dict]:
     return reminders
 
 
-def workbench(user) -> dict:
+def workbench(user, scope=None) -> dict:
     today = timezone.localdate()
     horizon = today + datetime.timedelta(days=7)
-    matters = list(visible_matters(user))
+    matters = list(visible_matters(user) if scope is None else scope)
     due_soon = [_work_item(matter, "due_soon") for matter in matters if matter.urgent_date <= horizon and matter.status in OPEN_STATUSES]
     due_soon.extend(deadline_reminders(matters, today))
     pending_check = [_work_item(matter, "pending_check") for matter in matters if matter.status == PotentialMatter.CONFLICT_PENDING]

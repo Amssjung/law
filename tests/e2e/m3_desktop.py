@@ -67,18 +67,23 @@ def local_process(args, **env):
 
 
 @contextmanager
-def desktop_window():
+def desktop_window(*, scratch=None):
     with ExitStack() as stack:
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 1420))
         vite = stack.enter_context(local_process(["node", "node_modules/vite/bin/vite.js"]))
         wait_for(VITE, vite)
-        profile = stack.enter_context(tempfile.TemporaryDirectory(prefix="law-m3-webview-", ignore_cleanup_errors=True))
+        if scratch is None:
+            profile = stack.enter_context(tempfile.TemporaryDirectory(prefix="law-m3-webview-", ignore_cleanup_errors=True))
+            env = {}
+        else:
+            profile = str(scratch / "webview")
+            env = {"TEMP": str(scratch), "TMP": str(scratch)}
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         app = stack.enter_context(local_process(
-            [DESKTOP / "src-tauri/target/debug/desktop.exe"], WEBVIEW2_USER_DATA_FOLDER=profile,
+            [DESKTOP / "src-tauri/target/debug/desktop.exe"], WEBVIEW2_USER_DATA_FOLDER=profile, **env,
             WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-address=127.0.0.1 --remote-debugging-port={port}",
         ))
         endpoint = f"http://127.0.0.1:{port}"

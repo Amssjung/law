@@ -1,7 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { Followups, type FollowupData } from "@/Followups";
+import { watchDesk } from "./liveDesk";
 import { apiRequest, checkService, detailOf, type Health } from "@/api";
 import { AgentPanel } from "@/agent";
+import { ReviewMemory } from "@/ReviewMemory";
 import { ArchiveLibrary, CardReviewQueue, CardsPanel } from "@/cards";
 import { FulfillmentPanel } from "@/fulfillment";
 import { HearingPanel } from "@/hearing";
@@ -58,6 +61,7 @@ type Matter = {
 type WorkItem = { id: number; title: string; kind: string; record_version?: number };
 
 type Workbench = {
+  followups?: FollowupData;
   due_soon: WorkItem[];
   pending_check: WorkItem[];
   pending_review: WorkItem[];
@@ -146,14 +150,19 @@ function DesktopSession({ initial, onLock }: { initial: Connection; onLock: (nex
   const [error, setError] = useState(initial.message);
   const [refreshError, setRefreshError] = useState("");
   const refreshId = useRef(0);
+  const followupVersion = useRef(0);
+  const foregroundRefresh = useRef(0);
+  const refreshQueued = useRef(false);
   const [submittingIntake, setSubmittingIntake] = useState(false);
   const [checkReceipt, setCheckReceipt] = useState(false);
   const [notice, setNotice] = useState("");
+  const [liveNotice, setLiveNotice] = useState("");
   const [panel, setPanel] = useState<"workbench" | "intake" | "review">("workbench");
   const [cardRefresh, setCardRefresh] = useState(0);
   const [workbench, setWorkbench] = useState<Workbench | null>(null);
   const [matters, setMatters] = useState<Matter[]>([]);
   const [reviews, setReviews] = useState<Review[]>([]);
+  const [basisEpoch, setBasisEpoch] = useState(0);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [clientParty, setClientParty] = useState("");
   const [counterparty, setCounterparty] = useState("");
@@ -199,11 +208,59 @@ function DesktopSession({ initial, onLock }: { initial: Connection; onLock: (nex
     }
   }
 
-  async function refresh(nextBase: string, nextToken: string) {
+  const refreshLive = useEffectEvent(() => void refresh(base, token, true));
+
+  useEffect(() => {
+    if (!token) return;
+    let lastNotification = 0;
+    function invalidateFollowups() {
+      followupVersion.current += 1;
+      setWorkbench((desk) => desk ? { ...desk, followups: undefined } : null);
+    }
+    const stop = watchDesk(base, token, {
+      changed() {
+        invalidateFollowups();
+        setLiveNotice("工作台有更新。已打开的材料和草稿请重新核对版本。");
+        refreshLive();
+        if (!document.hasFocus() && Date.now() - lastNotification >= 30000) {
+          lastNotification = Date.now();
+          void invoke("notify_desk").catch(() => {});
+        }
+      },
+      offline() {
+        invalidateFollowups();
+        setLiveNotice("实时提醒已断开，正在重连。可手动刷新。");
+        void invoke("close_comparison").catch(() => {});
+      },
+      ready(reconnected) {
+        setLiveNotice(reconnected ? "实时提醒已恢复，请核对已打开的材料。" : "");
+        // 首次登录读取与订阅建立之间也可能有变更。
+        refreshLive();
+      },
+      denied() {
+        onLock(lockedDesk(base, health, "权限已变化或会话已失效，请重新验证"));
+        void apiRequest(base, "/api/v1/auth/lock/", token, { method: "POST" });
+      },
+    });
+    return () => {
+      stop();
+      void invoke("close_comparison").catch(() => {});
+    };
+  }, [base, token]);
+
+  async function refresh(nextBase: string, nextToken: string, background = false) {
+    // A passive update must never supersede an explicit receipt check.
+    if (background && foregroundRefresh.current) {
+      refreshQueued.current = true;
+      return;
+    }
     const requestId = ++refreshId.current;
+    const followupAtStart = followupVersion.current;
+    if (!background) foregroundRefresh.current = requestId;
     const [desk, matterList, reviewList] = await Promise.all(
       DESK_RELOAD_PATHS.map((path) => apiRequest(nextBase, path, nextToken, { signal: AbortSignal.timeout(12000) })),
     );
+    if (foregroundRefresh.current === requestId) foregroundRefresh.current = 0;
     const failure = deskFailure([desk, matterList, reviewList]);
     if (failure?.status === 401) {
       onLock(lockedDesk(nextBase, health, detailOf(failure.body)));
@@ -211,14 +268,21 @@ function DesktopSession({ initial, onLock }: { initial: Connection; onLock: (nex
     }
     if (requestId !== refreshId.current) return;
     setRefreshError(failure ? detailOf(failure.body) : "");
-    if (matterList.ok && Array.isArray(matterList.body.results) && checkReceipt) {
+    if (!background && matterList.ok && Array.isArray(matterList.body.results) && checkReceipt) {
       setCheckReceipt(false);
       setError("");
       setNotice("已刷新，请核对接谈列表，避免重复登记。");
     }
-    setWorkbench(desk.ok ? desk.body as unknown as Workbench : null);
+    const nextDesk = desk.ok ? desk.body as unknown as Workbench : null;
+    setWorkbench(nextDesk && (failure || followupAtStart !== followupVersion.current)
+      ? { ...nextDesk, followups: undefined }
+      : nextDesk);
     setMatters(matterList.ok && Array.isArray(matterList.body.results) ? matterList.body.results : []);
     setReviews(reviewList.ok && Array.isArray(reviewList.body.results) ? reviewList.body.results : []);
+    if (refreshQueued.current) {
+      refreshQueued.current = false;
+      void refresh(nextBase, nextToken, true);
+    }
   }
 
   async function login() {
@@ -459,6 +523,7 @@ function DesktopSession({ initial, onLock }: { initial: Connection; onLock: (nex
 
       {token && profile ? (
         <section className="flex flex-col gap-4">
+          {liveNotice ? <p role="status" className="text-sm text-stone-600">{liveNotice}</p> : null}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p>
               {profile.display_name} · {profile.firm} · {profile.roles.join("、")}
@@ -472,6 +537,7 @@ function DesktopSession({ initial, onLock }: { initial: Connection; onLock: (nex
               </button>
             </div>
           </div>
+          <ReviewMemory base={base} token={token} />
           <div className="flex gap-2">
             <button className="rounded-lg border border-stone-400 px-3 py-2" type="button" onClick={() => showPanel("workbench")}>
               工作台
@@ -483,6 +549,13 @@ function DesktopSession({ initial, onLock }: { initial: Connection; onLock: (nex
               审核中心
             </button>
           </div>
+          {panel === "workbench" && workbench?.followups ? (
+            <Followups data={workbench.followups} onOpen={(id) => {
+              setSelectedId(null);
+              showPanel("intake");
+              void openMatter(id);
+            }} />
+          ) : null}
           {panel === "workbench" && workbench ? (
             <div className="grid gap-3 md:grid-cols-2">
               <WorkList title="临期" items={workbench.due_soon} />
@@ -635,8 +708,9 @@ function DesktopSession({ initial, onLock }: { initial: Connection; onLock: (nex
                             token={token}
                             matterId={selected.id}
                             clientParty={selected.client_party}
+                            onFactsChange={() => setBasisEpoch(n => n + 1)}
                           />
-                          <AgentPanel key={`agent-${selected.id}`} base={base} token={token} matterId={selected.id} />
+                          <AgentPanel basisEpoch={basisEpoch} key={`agent-${selected.id}`} base={base} token={token} matterId={selected.id} />
                           <HearingPanel
                             key={`hearing-${selected.id}`}
                             base={base}
@@ -645,7 +719,8 @@ function DesktopSession({ initial, onLock }: { initial: Connection; onLock: (nex
                             roles={profile.roles}
                           />
                           <FulfillmentPanel
-                            onChange={() => void refresh(base, token)}
+                            basisEpoch={basisEpoch}
+                            onChange={() => { setBasisEpoch(n => n + 1); void refresh(base, token); }}
                             key={`fulfillment-${selected.id}`}
                             base={base}
                             token={token}

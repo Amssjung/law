@@ -8,6 +8,7 @@ deploy/.env.restore
 var
 backups
 logs
+reports
 node_modules
 dist
 desktop/src-tauri/target

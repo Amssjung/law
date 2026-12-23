@@ -1,0 +1,161 @@
+"""独立的所内法源快照。离线只核对范围和原文，不裁定效力或准据法。"""
+import hashlib
+import json
+import re
+from datetime import date
+
+from django.conf import settings
+from django.utils import timezone
+
+from apps.practice.model_gateway import AccessChanged
+from apps.practice.models import EvidenceLink, Issue, LegalEdition
+
+MAX_BYTES = 1_000_000
+FIELDS = {
+    "jurisdiction": 80, "authority": 200, "identifier": 200, "locator": 120, "version": 100,
+    "kind": 32, "source": 500, "language": 40, "conditions": 2000, "text": 12000,
+}
+DATES = {"effective", "expires", "verified_on"}
+INVALID = "法源包格式、必填内容或日期不符合要求"
+
+
+def day(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        raise ValueError(INVALID)
+    return date.fromisoformat(value)
+
+
+def clean(value, limit, *, optional=False):
+    return (isinstance(value, str) and (optional or bool(value)) and len(value) <= limit
+            and value.strip() == value and not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]", value))
+
+
+def unique_object(pairs):
+    if len(pairs) != len(dict(pairs)):
+        raise ValueError(INVALID)
+    return dict(pairs)
+
+
+def fingerprint(label, through, entries):
+    raw = json.dumps([label, through.isoformat(), entries], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def parse_pack(raw):
+    if not raw or len(raw) > MAX_BYTES:
+        raise ValueError(INVALID)
+    data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_object)
+    if not isinstance(data, dict) or data.keys() != {"label", "through", "entries"}:
+        raise ValueError(INVALID)
+    label, through, entries = data["label"], day(data["through"]), data["entries"]
+    today = timezone.localdate()
+    if (not clean(label, 100) or through > today or not isinstance(entries, list) or not 1 <= len(entries) <= 500
+            or (settings.APP_ENV != "test" and label.startswith("TEST-"))):
+        raise ValueError(INVALID)
+    seen = set()
+    for row in entries:
+        if (not isinstance(row, dict) or row.keys() != FIELDS.keys() | DATES | {"transition", "translation"}
+                or any(not clean(row[k], limit) for k, limit in FIELDS.items())
+                or row["kind"] not in ("法规", "裁判") or type(row["translation"]) is not bool
+                or not clean(row["transition"], 2000, optional=True)):
+            raise ValueError(INVALID)
+        start = day(row["effective"])
+        if row["expires"] is not None and day(row["expires"]) <= start:
+            raise ValueError(INVALID)
+        if not through <= day(row["verified_on"]) <= today:
+            raise ValueError(INVALID)
+        key = tuple(row[k] for k in ("jurisdiction", "identifier", "locator", "version", "language", "translation"))
+        if key in seen:
+            raise ValueError(INVALID)
+        seen.add(key)
+    return dict(label=label, through=through, entries=entries, digest=fingerprint(label, through, entries))
+
+
+def intact(edition):
+    return edition.digest == fingerprint(edition.label, edition.through, edition.entries)
+
+
+def active_edition(firm_id, *, lock=False):
+    editions = LegalEdition.objects
+    if lock:
+        editions = editions.select_for_update()
+    edition = editions.filter(firm_id=firm_id, status=LegalEdition.ACTIVE).first()
+    if (edition and edition.approved_at and edition.approved_by_id
+            and edition.approved_by_id != edition.submitted_by_id and intact(edition)
+            and (settings.APP_ENV == "test" or not edition.label.startswith("TEST-"))):
+        return edition
+    return None
+
+
+def validate_query(payload):
+    required = {"edition", "jurisdictions", "start", "end", "identifier", "locator", "version", "quote"}
+    if not isinstance(payload, dict) or payload.keys() != required:
+        raise ValueError
+    regions = payload["jurisdictions"]
+    if (type(payload["edition"]) is not int or not 0 < payload["edition"] < 2**63
+            or not isinstance(regions, list) or not 1 <= len(regions) <= 8
+            or not all(clean(r, 80) for r in regions) or len(set(regions)) != len(regions)
+            or any(not clean(payload[k], FIELDS[k]) for k in ("identifier", "locator"))
+            or not clean(payload["version"], 100, optional=True) or not clean(payload["quote"], 2000, optional=True)
+            or day(payload["end"]) < day(payload["start"])):
+        raise ValueError
+
+
+def verify(edition, query):
+    start, end = query["start"], query["end"]
+    regions = query["jurisdictions"]
+    concerns = []
+    if end > edition.through.isoformat():
+        concerns.append("争议时点超出本地库更新截止日，请补核后续变更。")
+    if len(regions) != 1:
+        concerns.append("涉及多个法域，请分别核对管辖、准据法及冲突规则。")
+    matches = [r for r in edition.entries if r["jurisdiction"] in regions
+               and r["identifier"] == query["identifier"] and r["locator"] == query["locator"]]
+    relevant = [r for r in matches if r["effective"] <= end and (not r["expires"] or start < r["expires"])]
+    if not matches:
+        concerns.append("获准库中找不到该法源或原文位置，不能引用。")
+    for region in regions:
+        rows = [r for r in relevant if r["jurisdiction"] == region and not r["translation"]]
+        if not rows:
+            concerns.append(f"{region} 在该时段无可核对的原文版本。")
+        elif len(rows) > 1:
+            concerns.append(f"{region} 存在跨版或重叠文本，请按事实时点及过渡条款逐一核实。")
+        elif rows[0]["effective"] > start or (rows[0]["expires"] and rows[0]["expires"] <= end):
+            concerns.append(f"{region} 的文本未覆盖完整时段。")
+    if any(r["transition"] for r in relevant):
+        concerns.append("涉及过渡条款，须人工核对其适用范围。")
+    if any(r["translation"] for r in relevant):
+        concerns.append("存在译文，请与原文逐项核对，不能以译文代替原文。")
+    originals = [r for r in relevant if not r["translation"]]
+    if query["version"] and not any(r["version"] == query["version"] for r in originals):
+        concerns.append("指定版本与该时段的获准原文不一致。")
+    quote_matches = bool(query["quote"]) and any(query["quote"] in r["text"] and (
+        not query["version"] or r["version"] == query["version"]) for r in originals)
+    if query["quote"] and not quote_matches:
+        concerns.append("指定引文未在相应原文中逐字找到。")
+    return dict(status="pending" if concerns else "matched", concerns=concerns, candidates=relevant,
+                checked_quote=quote_matches and not concerns,
+                next_step="请逐项核对适用前提、证据和例外。文字匹配不能证明观点成立。")
+
+
+def analysis(matter, pages, query, expected):
+    edition = active_edition(matter.firm_id, lock=True)
+    if (edition.pk if edition else None) != expected:
+        raise AccessChanged(409, "本所法源库已变更或停用，请重新阅卷")
+    issues = {i.pk: dict(id=i.pk, title=i.title, evidence=[]) for i in Issue.objects.filter(matter=matter)}
+    visible = {(p["material_id"], p["page"]): p["version"] for p in pages if not p["reason"]}
+    links = EvidenceLink.objects.filter(issue__matter=matter, status=EvidenceLink.RECORDED)
+    for link in links:
+        version = visible.get((link.material_id, link.page_number))
+        if version is not None and link.issue_id in issues:
+            issues[link.issue_id]["evidence"].append(dict(
+                material_id=link.material_id, version=version, page=link.page_number, supports=link.supports,
+                scope=link.support_scope, limitation=link.limitation,
+            ))
+    catalog = None
+    if edition:
+        catalog = dict(id=edition.pk, label=edition.label, through=edition.through.isoformat(),
+                       approved_at=edition.approved_at.isoformat(),
+                       choices=sorted({(r["jurisdiction"], r["identifier"], r["locator"]) for r in edition.entries}))
+    return dict(matter_type=matter.matter_type, issues=list(issues.values()), catalog=catalog,
+                verification=verify(edition, query) if edition and query else None)

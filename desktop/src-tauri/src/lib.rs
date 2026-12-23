@@ -75,6 +75,7 @@ fn is_port(value: &str) -> bool {
 }
 
 mod import_gate;
+mod workspace;
 
 use import_gate::{ImportFile, ImportGate};
 use tauri::{Emitter, Manager, State};
@@ -100,7 +101,8 @@ fn allow_service_url(url: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn pick_import_file(gate: State<ImportGate>) -> Result<ImportFile, String> {
+fn pick_import_file(window: tauri::WebviewWindow, gate: State<ImportGate>) -> Result<ImportFile, String> {
+    workspace::require_main(&window)?;
     let path = rfd::FileDialog::new()
         .set_title("选择 PDF 或纯文本")
         .add_filter("PDF 或纯文本", &["pdf", "txt"])
@@ -111,7 +113,8 @@ fn pick_import_file(gate: State<ImportGate>) -> Result<ImportFile, String> {
 }
 
 #[tauri::command]
-fn read_dropped_file(gate: State<ImportGate>, path: String) -> Result<ImportFile, String> {
+fn read_dropped_file(window: tauri::WebviewWindow, gate: State<ImportGate>, path: String) -> Result<ImportFile, String> {
+    workspace::require_main(&window)?;
     gate.read(std::path::Path::new(&path))
 }
 
@@ -119,8 +122,29 @@ fn read_dropped_file(gate: State<ImportGate>, path: String) -> Result<ImportFile
 pub fn run() {
     tauri::Builder::default()
         .manage(ImportGate::default())
+        .manage(workspace::Comparison::default())
+        .setup(|_app| {
+            #[cfg(windows)]
+            {
+                let main = _app.get_webview_window("main").ok_or("主窗口未创建")?;
+                let handle = _app.handle().clone();
+                main.with_webview(move |webview| {
+                    if workspace::disable_autofill(webview).is_err() {
+                        eprintln!("无法关闭表单保存，请更新 WebView2 运行时");
+                        handle.exit(1);
+                    }
+                })?;
+            }
+            Ok(())
+        })
         // The main webview is window content. Notify the UI only after the native gate runs.
         .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                workspace::destroyed(window);
+            }
+            if window.label() != "main" {
+                return;
+            }
             if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
                 if let Some(path) = paths.first() {
                     let gate = window.state::<ImportGate>();
@@ -129,7 +153,10 @@ pub fn run() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![allow_service_url, pick_import_file, read_dropped_file])
+        .invoke_handler(tauri::generate_handler![
+            allow_service_url, pick_import_file, read_dropped_file, workspace::notify_desk,
+            workspace::show_comparison, workspace::take_comparison, workspace::close_comparison,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

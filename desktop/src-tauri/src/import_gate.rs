@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -12,13 +11,13 @@ pub struct ImportFile {
 }
 
 pub struct ImportGate {
-    allowed: Mutex<HashSet<PathBuf>>,
+    allowed: Mutex<Option<PathBuf>>,
 }
 
 impl Default for ImportGate {
     fn default() -> Self {
         Self {
-            allowed: Mutex::new(HashSet::new()),
+            allowed: Mutex::new(None),
         }
     }
 }
@@ -26,14 +25,17 @@ impl Default for ImportGate {
 impl ImportGate {
     pub fn authorize(&self, path: &Path) -> Result<PathBuf, String> {
         let canonical = checked_file(path, MAX_IMPORT_BYTES)?;
-        self.allowed.lock().expect("import gate").insert(canonical.clone());
+        *self.allowed.lock().expect("import gate") = Some(canonical.clone());
         Ok(canonical)
+    }
+
+    pub fn clear(&self) {
+        self.allowed.lock().expect("import gate").take();
     }
 
     pub fn read(&self, path: &Path) -> Result<ImportFile, String> {
         let canonical = checked_file(path, MAX_IMPORT_BYTES)?;
-        let allowed = self.allowed.lock().expect("import gate");
-        if !allowed.contains(&canonical) {
+        if self.allowed.lock().expect("import gate").take().as_ref() != Some(&canonical) {
             return Err("只能读取刚刚拖入或选择的文件".into());
         }
         let bytes = fs::read(&canonical).map_err(|_| "找不到这个文件".to_string())?;
@@ -112,6 +114,10 @@ mod tests {
         assert!(gate.read(&other_path).is_err());
         gate.authorize(&allowed_path).unwrap();
         let file = gate.read(&allowed_path).unwrap();
+        assert!(gate.read(&allowed_path).is_err());
+        gate.authorize(&allowed_path).unwrap();
+        gate.clear();
+        assert!(gate.read(&allowed_path).is_err());
         assert!(file.name.ends_with(".txt"));
         assert_eq!(file.bytes_base64, encode_base64("已收到".as_bytes()));
         assert!(checked_file(&rejected_path, 20).is_err());

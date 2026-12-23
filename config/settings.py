@@ -59,6 +59,7 @@ ALLOW_EXTERNAL_TRANSFER = env_bool("ALLOW_EXTERNAL_TRANSFER", default=False)
 HEARING_DEFAULT_MODE = os.environ.get("HEARING_DEFAULT_MODE", "disabled").strip() or "disabled"
 OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
 OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen3:8b")
+OLLAMA_DOCKER_HOST_IP = os.environ.get("OLLAMA_DOCKER_HOST_IP", "")
 
 INSTALLED_APPS = [
     "django.contrib.auth",

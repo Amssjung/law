@@ -584,6 +584,15 @@ def _matches_filters(card: CaseCard, payload: dict) -> bool:
     return True
 
 
+def reusable_cards(user, matter):
+    """类案推荐和检索使用同一个可见范围。"""
+    return CaseCard.objects.filter(
+        firm_id=matter.firm_id, status=CaseCard.PUBLISHED, visible_team_id__in=_user_team_ids(user),
+        purpose=PURPOSE, valid_until__gte=timezone.localdate(),
+        reuse_allowed=True, identity_checked=True, deidentified=True,
+    ).exclude(matter=matter)
+
+
 def search_analogous(user, matter_id: int, payload: dict | None = None):
     matter = matter_for_member(user, matter_id)
     if matter is None:
@@ -598,11 +607,7 @@ def search_analogous(user, matter_id: int, payload: dict | None = None):
         MatterStanding.objects.filter(matter=matter).values_list("procedure_status", flat=True).first() or ""
     )
     # One current snapshot per request. References to other cards never outlive this search.
-    visible = list(CaseCard.objects.filter(
-        firm_id=matter.firm_id, status=CaseCard.PUBLISHED, visible_team_id__in=_user_team_ids(user),
-        purpose=PURPOSE, valid_until__gte=timezone.localdate(),
-        reuse_allowed=True, identity_checked=True, deidentified=True,
-    ).exclude(matter=matter))
+    visible = list(reusable_cards(user, matter))
     results = []
     for card in visible:
         current = criteria

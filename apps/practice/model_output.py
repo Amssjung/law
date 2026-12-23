@@ -48,6 +48,8 @@ _TASKS = {
 
 
 def output_schema(skill):
+    if skill == ModelPurpose.DRAFT:
+        return {"type": "object", "properties": {"draft": _TEXT}, "required": ["draft"], "additionalProperties": False}
     fields = {**_COMMON, **_FIELDS[skill]}
     item = {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
     return {
@@ -85,10 +87,14 @@ def valid_response(raw, skill):
     """只检查结构和字段范围，出处和结论须另行核对。"""
     try:
         payload = json.loads(raw)
+        if skill == ModelPurpose.DRAFT:
+            return (isinstance(payload, dict) and set(payload) == {"draft"}
+                    and isinstance(payload["draft"], str) and bool(payload["draft"].strip())
+                    and _safe_text(payload["draft"]))
         if not isinstance(payload, dict) or set(payload) != {"suggestions"}:
             return False
         items = payload["suggestions"]
-        if not isinstance(items, list) or not items:
+        if not isinstance(items, list) or not 1 <= len(items) <= 32:
             return False
         fields = {**_COMMON, **_FIELDS[skill]}
         for item in items:
@@ -97,6 +103,8 @@ def valid_response(raw, skill):
             for key, spec in fields.items():
                 expected = {"string": str, "integer": int, "boolean": bool}[spec["type"]]
                 if type(item[key]) is not expected or ("enum" in spec and item[key] not in spec["enum"]):
+                    return False
+                if isinstance(item[key], str) and not _safe_text(item[key]):
                     return False
             if not all(item[key].strip() for key in ("candidate", "quote", "next_step")):
                 return False
@@ -110,5 +118,9 @@ def valid_response(raw, skill):
                 if item["source"] < 1 or date.fromisoformat(item["occurred_on"]).isoformat() != item["occurred_on"]:
                     return False
         return True
-    except (TypeError, ValueError, InvalidOperation):
+    except (TypeError, ValueError, InvalidOperation, RecursionError):
         return False
+
+
+def _safe_text(value):
+    return "\x00" not in value and len(value.encode("utf-8")) <= 16384

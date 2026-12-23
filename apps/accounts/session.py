@@ -21,6 +21,10 @@ def login_device(username: str, password: str, device_key: str) -> tuple[int, st
         return 403, "这台设备尚未登记", None
     if not device.enabled:
         return 403, "设备已停用", None
+    # 同一登记设备重新登录时，不能继承上次未正常断开的当庭临时内容。
+    from apps.practice.hearing import revoke_hearing_device
+
+    revoke_hearing_device(device.pk)
     raw = secrets.token_urlsafe(32)
     DeviceSession.objects.create(device=device, user=user, token_hash=hash_token(raw))
     return (

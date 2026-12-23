@@ -1,6 +1,6 @@
 [package]
 name = "desktop"
-version = "0.1.1"
+version = "0.1.2"
 description = "律所办案桌面端"
 authors = ["law-firm-agent"]
 edition = "2024"
@@ -17,6 +17,10 @@ tauri = { version = "=2.13.1", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rfd = "=0.15.4"
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "=0.39.1"
+windows = { version = "=0.62.2", features = ["Data_Xml_Dom", "UI_Notifications"] }
 
 [profile.release]
 codegen-units = 1

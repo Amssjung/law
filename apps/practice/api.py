@@ -6,6 +6,14 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.accounts.authentication import DeviceSessionAuthentication
+from apps.practice.analysis import analysis_request
+from apps.practice.documents import document_request
+from apps.practice.review_memory import memory_request
+from apps.practice.provenance import trace
+from apps.practice.followups import checked_workbench
+from apps.practice.model_gateway import AccessChanged
+from apps.practice.retrieval import retrieve
+from apps.practice.volume_review import review_volume
 from apps.practice.access import (
     HIDDEN,
     analogous_cases,
@@ -23,7 +31,6 @@ from apps.practice.access import (
     visible_matters,
     visible_reviews,
     withdraw_filing,
-    workbench,
 )
 from apps.practice.decisions import (
     approve_decision,
@@ -53,6 +60,7 @@ from apps.practice.materials import (
     list_issues,
     list_materials,
     material_detail,
+    retry_coverage,
     read_stored_bytes,
     unlink_evidence,
     update_deadline,
@@ -94,11 +102,14 @@ from apps.practice.hearing import (
     export_hearing,
     file_transcript,
     get_hearing,
+    lookup as hearing_lookup,
+    revoke_hearing_device,
     list_hearings,
     list_records,
     open_hearing,
     receive_note,
     receive_transcript,
+    transcript_access,
     receive_utterance,
     recess_hearing,
     resume_hearing,
@@ -162,6 +173,7 @@ class LockView(ClientAPIView):
 
             session.revoked_at = timezone.now()
             session.save(update_fields=["revoked_at"])
+            revoke_hearing_device(session.device_id)
         return Response({"detail": "已锁屏"})
 
 
@@ -224,7 +236,12 @@ class ReviewDecisionView(ClientAPIView):
 
 class WorkbenchView(ClientAPIView):
     def get(self, request):
-        return Response(workbench(request.user))
+        try:
+            response = Response(checked_workbench(request.user, request.auth))
+        except AccessChanged as exc:
+            response = finish(*exc.response)
+        response["Cache-Control"] = "no-store"
+        return response
 
 
 class SearchView(ClientAPIView):
@@ -257,6 +274,14 @@ class MaterialImportView(ClientAPIView):
 
 
 class MaterialView(ClientAPIView):
+    def post(self, request, material_id: int):
+        material = MaterialRecord.objects.filter(pk=material_id).first()
+        if material is None or not can_read_material(request.user, material):
+            return Response({"detail": HIDDEN}, status=404)
+        if _json_object(request).get("action") != "retry_coverage":
+            return Response({"detail": "请指定补算操作"}, status=400)
+        return finish(*retry_coverage(request.user, material))
+
     def get(self, request, material_id: int):
         material = MaterialRecord.objects.filter(pk=material_id).first()
         if material is None or not can_read_material(request.user, material):
@@ -351,9 +376,62 @@ class AgentCapabilityView(ClientAPIView):
         return Response(capability_for(request.user))
 
 
+class VolumeReviewView(ClientAPIView):
+    def get(self, request, matter_id: int):
+        return self._review(request, matter_id, None)
+
+    def post(self, request, matter_id: int):
+        return self._review(request, matter_id, _json_object(request))
+
+    def _review(self, request, matter_id, query):
+        response = finish(*review_volume(request.user, request.auth, matter_id, query))
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+class RetrievalView(ClientAPIView):
+    def post(self, request, matter_id: int):
+        response = finish(*retrieve(request.user, request.auth, matter_id, _json_object(request)))
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+class ProvenanceView(ClientAPIView):
+    def get(self, request, matter_id: int):
+        return finish(*trace(request.user, matter_id))
+
+
+class PrivateResultView(ClientAPIView):
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+class InquiryView(PrivateResultView):
+    def post(self, request, matter_id):
+        return finish(*review_volume(request.user, request.auth, matter_id, reply=_json_object(request)))
+
+
+class MemoryView(PrivateResultView):
+    def get(self, request, matter_id=None):
+        return finish(*memory_request(request.user, request.auth, matter_id))
+
+    def post(self, request, matter_id=None):
+        return finish(*memory_request(request.user, request.auth, matter_id, _json_object(request)))
+
+
+class AnalysisView(PrivateResultView):
+    def get(self, request, matter_id: int):
+        return finish(*analysis_request(request.user, request.auth, matter_id))
+
+    def post(self, request, matter_id: int):
+        return finish(*analysis_request(request.user, request.auth, matter_id, _json_object(request)))
+
+
 class SkillRunView(ClientAPIView):
     def post(self, request, matter_id: int):
-        return finish(*run_skill(request.user, matter_id, _json_object(request)))
+        return finish(*run_skill(request.user, matter_id, _json_object(request), session=request.auth))
 
 
 class SuggestionListView(ClientAPIView):
@@ -363,7 +441,7 @@ class SuggestionListView(ClientAPIView):
 
 class SuggestionAcceptView(ClientAPIView):
     def post(self, request, suggestion_id: int):
-        return finish(*accept_suggestion(request.user, suggestion_id))
+        return finish(*accept_suggestion(request.user, suggestion_id, session=request.auth))
 
 
 class FactAttributeView(ClientAPIView):
@@ -412,9 +490,17 @@ class DecisionReviseView(ClientAPIView):
         return finish(*revise_decision(request.user, decision_id, _json_object(request)))
 
 
-class DecisionDraftView(ClientAPIView):
+class DocumentView(PrivateResultView):
+    def get(self, request, decision_id):
+        return finish(*document_request(request.user, request.auth, decision_id))
+
+    def post(self, request, decision_id):
+        return finish(*document_request(request.user, request.auth, decision_id, _json_object(request)))
+
+
+class DecisionDraftView(PrivateResultView):
     def post(self, request, decision_id: int):
-        return finish(*draft_decision(request.user, decision_id))
+        return finish(*draft_decision(request.user, decision_id, session=request.auth))
 
 
 class DecisionInstructionView(ClientAPIView):
@@ -427,7 +513,7 @@ class DecisionExecutionView(ClientAPIView):
         return finish(*record_execution(request.user, decision_id, _json_object(request)))
 
 
-class HearingListView(ClientAPIView):
+class HearingListView(PrivateResultView):
     def get(self, request, matter_id: int):
         return finish(*list_hearings(request.user, matter_id))
 
@@ -435,70 +521,79 @@ class HearingListView(ClientAPIView):
         return finish(*create_hearing(request.user, matter_id, _json_object(request)))
 
 
-class HearingView(ClientAPIView):
+class HearingView(PrivateResultView):
     def get(self, request, hearing_id: int):
         return finish(*get_hearing(request.user, hearing_id))
 
 
-class HearingPermissionView(ClientAPIView):
+class HearingPermissionView(PrivateResultView):
     def post(self, request, hearing_id: int):
         return finish(*confirm_permissions(request.user, hearing_id, _json_object(request)))
 
 
-class HearingPackView(ClientAPIView):
+class HearingPackView(PrivateResultView):
     def post(self, request, hearing_id: int):
         return finish(*add_pack_item(request.user, hearing_id, _json_object(request)))
 
 
-class HearingOpenView(ClientAPIView):
+class HearingOpenView(PrivateResultView):
     def post(self, request, hearing_id: int):
         return finish(*open_hearing(request.user, hearing_id))
 
 
-class HearingRecessView(ClientAPIView):
+class HearingRecessView(PrivateResultView):
     def post(self, request, hearing_id: int):
         return finish(*recess_hearing(request.user, hearing_id))
 
 
-class HearingResumeView(ClientAPIView):
+class HearingResumeView(PrivateResultView):
     def post(self, request, hearing_id: int):
         return finish(*resume_hearing(request.user, hearing_id))
 
 
-class HearingCloseView(ClientAPIView):
+class HearingCloseView(PrivateResultView):
     def post(self, request, hearing_id: int):
         return finish(*close_hearing(request.user, hearing_id))
 
 
-class HearingUtteranceView(ClientAPIView):
+class HearingLookupView(PrivateResultView):
     def post(self, request, hearing_id: int):
-        return finish(*receive_utterance(request.user, hearing_id, _json_object(request), request.auth.device_id))
+        return finish(*hearing_lookup(request.user, hearing_id, _json_object(request), request.auth))
 
 
-class HearingNoteView(ClientAPIView):
+class HearingUtteranceView(PrivateResultView):
     def post(self, request, hearing_id: int):
-        return finish(*receive_note(request.user, hearing_id, _json_object(request), request.auth.device_id))
+        return finish(*receive_utterance(request.user, hearing_id, _json_object(request), request.auth))
 
 
-class HearingRecordView(ClientAPIView):
+class HearingNoteView(PrivateResultView):
+    def post(self, request, hearing_id: int):
+        return finish(*receive_note(request.user, hearing_id, _json_object(request), request.auth))
+
+
+class HearingRecordView(PrivateResultView):
     def get(self, request, hearing_id: int):
         return finish(*list_records(request.user, hearing_id))
 
 
-class HearingTranscriptView(ClientAPIView):
+class HearingTranscriptView(PrivateResultView):
     parser_classes = [MultiPartParser, FormParser]
 
     def post(self, request, hearing_id: int):
+        # 在 DRF 解析文件之前拒绝未获准的笔录。入卷服务仍须在庭次锁内复查。
+        blocked = transcript_access(request.user, hearing_id)
+        if blocked:
+            return finish(*blocked)
         request_id = request.data.get("request_id") if isinstance(request.data.get("request_id"), str) else ""
         return finish(*receive_transcript(request.user, hearing_id, request.FILES.get("file"), request_id))
 
 
-class HearingFileView(ClientAPIView):
+class HearingFileView(PrivateResultView):
     def post(self, request, hearing_id: int):
         return finish(*file_transcript(request.user, hearing_id, _json_object(request)))
 
 
-class HearingExportView(ClientAPIView):
+class HearingExportView(PrivateResultView):
     def get(self, request, hearing_id: int):
         return finish(*export_hearing(request.user, hearing_id))
 

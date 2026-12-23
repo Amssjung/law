@@ -25,6 +25,15 @@ class DesktopCorsMiddleware:
             _apply_cors(response, origin)
             return response
         response = self.get_response(request)
+        if (request.method == "POST" and 200 <= response.status_code < 400
+                and request.path.startswith(("/api/v1/", "/manage/"))
+                and not request.path.endswith(("/retrieve/", "/volume-review/", "/memory/"))
+                and not request.path.startswith("/api/v1/hearings/")):
+            user = getattr(request, "user", None)
+            if getattr(user, "firm_id", None):
+                from apps.realtime.desk import signal_firm
+
+                signal_firm(user.firm_id)
         if allowed:
             _apply_cors(response, origin)
         return response

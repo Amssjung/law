@@ -149,9 +149,11 @@ def _client_statement_amount(matter: PotentialMatter):
 
 def _reconciled_balance(matter: PotentialMatter):
     row = (
-        BalanceReconciliation.objects.filter(matter=matter)
+        BalanceReconciliation.objects.filter(
+            matter=matter, balance__matter=matter, balance__status=FactStatement.CONFIRMED, balance__origin="balance",
+        )
         .select_related("balance")
-        .order_by("-id")
+        .order_by("-balance_id")
         .first()
     )
     if row is None or row.balance.amount is None:

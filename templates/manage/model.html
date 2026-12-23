@@ -43,6 +43,9 @@
                   <button type="submit">启用</button>
                 {% endif %}
               </form>
+              {% if row.purpose == "case_embedding" %}
+                <p class="note">本地向量检索独立启用，仅计次数。查询和向量不写入数据库。</p>
+              {% else %}
               <form method="post" action="{% url 'manage-model-purpose' %}">
                 {% csrf_token %}
                 <input type="hidden" name="purpose" value="{{ row.purpose }}">
@@ -53,6 +56,7 @@
                 </select>
                 <button type="submit">保存留存</button>
               </form>
+              {% endif %}
             </td>
           </tr>
         {% endfor %}
