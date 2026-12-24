@@ -10,7 +10,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from apps.accounts.audit import record_audit
-from apps.practice import long_review, model_gateway as gateway, skills, team_analysis as team
+from apps.practice import long_review, model_gateway as gateway, relations, skills, team_analysis as team
 from apps.practice.access import HIDDEN, matter_for_member
 from apps.practice.coverage import complete
 from apps.practice.fulfillment import archive_locked
@@ -89,7 +89,12 @@ def _snapshot(matter, focus, collaborative=False):
         snapshot["routes"] = routes
     context = []
     if collaborative:
-        plan, context = team.plan(matter, pages, focus, FACT_SCOPE)
+        stamp, has_hints = relations.bind(matter, pages, focus)
+        if stamp:
+            snapshot["relations"] = stamp
+        # 按与实际请求相同的字节上限为本页线索预留空间，避免截断原句。
+        budget = relations.HINT_BYTES + len(relations.FINAL_INSTRUCTION.encode()) if has_hints else 0
+        plan, context = team.plan(matter, pages, focus, FACT_SCOPE + " " * budget)
         snapshot.update(plan)
     return snapshot, pages, context
 
@@ -375,7 +380,16 @@ def inputs(ticket):
         return None
     run, _, pages = current
     if ticket.name in run.snapshot.get("spans", {}):
-        pages = long_review.portion(pages, run.snapshot["spans"][ticket.name])
+        spans = run.snapshot["spans"][ticket.name]
+        pages = long_review.portion(pages, spans)
+        for page, (_, start, end) in zip(pages, spans, strict=True):
+            if hasattr(page, "relation_context"):
+                goal, events = page.relation_context
+                local = [e for e in events if start <= e["start"] and e["end"] <= end]
+                if local and ticket.name in run.snapshot["fact_steps"]:
+                    page.relation_context = goal, local
+                else:
+                    del page.relation_context
     elif ticket.name == ModelPurpose.FACT:
         pages = [p for p in pages if [p.material_id, p.page_number] == run.snapshot["focus"]]
     return run.snapshot, pages
@@ -468,6 +482,9 @@ def settle(ticket, rows=None, *, retry=False, failure=""):
             except ValueError:
                 _fail(run, step, "引文在本段无法唯一定位，请人工核对")
                 return False
+            if step.name in run.snapshot["fact_steps"] and not relations.consistent(pages, rows):
+                _fail(run, step, "付款候选未保留已勾选的完整原句，请人工核对。")
+                return False
             run.snapshot["checkpoints"][step.name] = team.digest(rows)
         step.result = rows
     step.status, step.lease_until = Step.DONE, None
@@ -508,7 +525,11 @@ def execute(ticket):
     else:
         pairs = [(p.page_number, p.text) for p in pages]
         if purpose == ModelPurpose.FACT and team.enabled(snapshot):
-            prompt = team.fact_prompt(FACT_SCOPE, pairs[0])
+            span = snapshot["spans"][ticket.name][0]
+            hint = relations.hint(pages[0], span)
+            prompt = team.fact_prompt(FACT_SCOPE + hint, pairs[0])
+            if hint:
+                prompt += relations.FINAL_INSTRUCTION
         else:
             prompt = skills.model_prompt(purpose, pairs)
             if purpose == ModelPurpose.FACT:

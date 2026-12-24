@@ -39,6 +39,8 @@
     {"method": "POST", "path": "/api/v1/memory/", "auth": "device", "body": ["action", "scope", "code", "days", "team", "id", "revision"]},
     {"method": "GET", "path": "/api/v1/matters/{id}/memory/", "auth": "device"},
     {"method": "POST", "path": "/api/v1/matters/{id}/memory/", "auth": "device", "body": ["action", "scope", "code", "days", "issue", "issue_version", "run", "id", "revision", "run_revision", "outcome", "outcome_revision"]},
+    {"method": "GET", "path": "/api/v1/matters/{id}/relations/", "auth": "device"},
+    {"method": "POST", "path": "/api/v1/matters/{id}/relations/", "auth": "device", "body": ["revision", "basis", "goal", "selected"]},
     {"method": "GET", "path": "/api/v1/matters/{id}/analysis/", "auth": "device"},
     {"method": "POST", "path": "/api/v1/matters/{id}/analysis/", "auth": "device", "body": ["action", "mode", "request_id", "material_id", "page", "run_id", "revision", "positions"]},
     {"method": "POST", "path": "/api/v1/matters/{id}/skills/", "auth": "device", "body": ["skill", "source_material_id", "source_page", "claim", "client_instruction"]},

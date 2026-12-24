@@ -5,6 +5,7 @@ import { Retrieval } from "@/Retrieval";
 import { DocumentReview } from "@/DocumentReview";
 import { VolumeReview } from "@/VolumeReview";
 import { JointAnalysis } from "@/JointAnalysis";
+import { MatterRelations } from "@/MatterRelations";
 import { ReviewMemory } from "@/ReviewMemory";
 import { agentModeLabel, planCanBeConfirmed, signingDraftFor, withSigningDraft, type SigningDraft } from "@/desk";
 
@@ -419,6 +420,7 @@ export function AgentPanel({ base, token, matterId, basisEpoch }: { base: string
           整理时间线
         </button>
       </div>
+      <MatterRelations key={`relations-${matterId}-${basisEpoch}`} base={base} token={token} matterId={matterId} />
       <VolumeReview key={`${matterId}-${basisEpoch}`} base={base} token={token} matterId={matterId} />
       <Retrieval key={matterId} base={base} token={token} matterId={matterId} />
       {capability?.backend === "off" && <ReviewMemory key={`memory-${matterId}`} base={base} token={token} matterId={matterId} />}

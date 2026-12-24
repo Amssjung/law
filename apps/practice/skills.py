@@ -1627,8 +1627,19 @@ def _fact_from_model(page, candidate, quote, unknown, next_step, item, **fields)
         currency = source_currency
     else:
         source_amount = _non_transaction_amount(page_text, quote)
+        # 仅限按本案原页重新解析过的完整付款句。流水仍走上面的独立核验。
+        payment = None
+        if hasattr(page, "relation_context") and candidate.strip().rstrip("。；;") == quote.strip().rstrip("。；;"):
+            payment = next((e for e in page.relation_context[1]
+                            if e["quote"].rstrip("。；;") == quote.strip().rstrip("。；;")), None)
+        if payment and source_amount is None:
+            source_amount = Decimal(payment["amount"])
         source_currency = _currency_for_quote(page_text, quote) if source_amount is not None else ""
-        if model_currency and source_currency and model_currency != source_currency:
+        if payment and source_amount != Decimal(payment["amount"]):
+            reason = AMOUNT_CONFLICT
+        elif payment and source_currency and source_currency != payment["currency"]:
+            reason = CURRENCY_CONFLICT
+        elif model_currency and source_currency and model_currency != source_currency:
             reason = CURRENCY_CONFLICT
         elif model_amount is not None and source_amount is None:
             reason = AMOUNT_BASIS

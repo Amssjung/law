@@ -169,10 +169,18 @@ export function JointAnalysis({ base, token, matterId, materialId, page }: {
     intent.current = null;
     void sync();
     const refreshReading = () => { void sync(); };
+    const refreshRelations = () => {
+      setRun(null);
+      setDraft(undefined);
+      setBusy(true);
+      void sync();
+    };
+    window.addEventListener("law-relations-changed", refreshRelations);
     window.addEventListener("law-reading-changed", refreshReading);
     return () => {
       ++sequence.current;
       window.clearTimeout(timer.current);
+      window.removeEventListener("law-relations-changed", refreshRelations);
       window.removeEventListener("law-reading-changed", refreshReading);
     };
   }, [base, token, matterId]);

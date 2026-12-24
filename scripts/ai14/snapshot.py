@@ -47,7 +47,9 @@ def freeze(folder):
                  "apps/practice/followups.py", "apps/practice/migrations/0025_ai11_draft_review.py",
                  "apps/practice/migrations/0026_r3_model_routes.py", "apps/practice/migrations/0027_r5_review.py",
                  "apps/practice/amount_mentions.py", "tests/integration/test_r7_reliability.py",
-                 "apps/practice/payment_terms.py", "tests/integration/test_r8_terms.py"):
+                 "apps/practice/payment_terms.py", "tests/integration/test_r8_terms.py",
+                 "apps/practice/migrations/0028_r9_relations.py", "apps/practice/relations.py",
+                 "desktop/src/MatterRelations.tsx", "tests/integration/test_r9_relations.py"):
         if name not in files:
             raise ValueError(name)
     manifest = {"base": git("rev-parse", "HEAD").strip(), "files": files,

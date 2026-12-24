@@ -150,6 +150,7 @@ function DesktopSession({ initial, onLock }: { initial: Connection; onLock: (nex
   const [error, setError] = useState(initial.message);
   const [refreshError, setRefreshError] = useState("");
   const refreshId = useRef(0);
+  const matterRequest = useRef(0);
   const followupVersion = useRef(0);
   const foregroundRefresh = useRef(0);
   const refreshQueued = useRef(false);
@@ -358,9 +359,16 @@ function DesktopSession({ initial, onLock }: { initial: Connection; onLock: (nex
   }
 
   async function openMatter(matterId: number) {
+    const request = ++matterRequest.current;
+    if (selectedId !== matterId) {
+      setSelectedId(null);
+      setResponsibleId("");
+    }
     const result = await apiRequest(base, `/api/v1/matters/${matterId}/`, token);
-    if (!result.ok) {
-      setError(detailOf(result.body));
+    if (request !== matterRequest.current) return;
+    if (!result.ok || result.body.id !== matterId) {
+      setSelectedId(null);
+      setError(result.ok ? "案件不匹配，请重新选择。" : detailOf(result.body));
       return;
     }
     const matter = result.body as unknown as Matter;
@@ -402,6 +410,7 @@ function DesktopSession({ initial, onLock }: { initial: Connection; onLock: (nex
   }
 
   async function fileMatter() {
+    const request = matterRequest.current;
     if (selectedId === null) {
       return;
     }
@@ -413,18 +422,19 @@ function DesktopSession({ initial, onLock }: { initial: Connection; onLock: (nex
     setNotice(outcome.notice);
     setError(outcome.error);
     if (result.ok) {
-      await openMatter(selectedId);
+      if (request === matterRequest.current) await openMatter(selectedId);
       await refresh(base, token);
     }
   }
 
   async function withdrawFiling(reviewId: number) {
+    const request = matterRequest.current;
     const result = await apiRequest(base, `/api/v1/reviews/${reviewId}/withdraw/`, token, { method: "POST" });
     const outcome = filingResultMessage(result.ok, detailOf(result.body) || "已撤回立案申请");
     setNotice(outcome.notice);
     setError(outcome.error);
     if (result.ok) {
-      if (selectedId !== null) {
+      if (request === matterRequest.current && selectedId !== null) {
         await openMatter(selectedId);
       }
       await refresh(base, token);
@@ -447,6 +457,8 @@ function DesktopSession({ initial, onLock }: { initial: Connection; onLock: (nex
   }
 
   const selected = matters.find((matter) => matter.id === selectedId) ?? null;
+  const clientCounts = new Map<string, number>();
+  for (const m of matters) clientCounts.set(m.client_party, (clientCounts.get(m.client_party) ?? 0) + 1);
   const pendingEngagement = selected ? pendingFiling(reviews, selected.id) : undefined;
   const returnedEngagement = selected
     ? reviews.find(
@@ -612,6 +624,7 @@ function DesktopSession({ initial, onLock }: { initial: Connection; onLock: (nex
                   <li key={matter.id}>
                     <button className="text-left" type="button" onClick={() => void openMatter(matter.id)}>
                       {matter.client_party} · {STATUS_LABEL[matter.status] ?? matter.status}
+                      {(clientCounts.get(matter.client_party) ?? 0) > 1 && ` · 案件 #${matter.id}`}
                     </button>
                   </li>
                 ))}

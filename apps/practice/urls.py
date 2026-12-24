@@ -2,6 +2,7 @@ from django.urls import path
 
 from apps.practice.api import (
     AnalysisView,
+    RelationView,
     MemoryView,
     InquiryView,
     DocumentView,
@@ -119,6 +120,7 @@ urlpatterns = [
     path("matters/<int:matter_id>/provenance/", ProvenanceView.as_view(), name="api-provenance"),
     path("memory/", MemoryView.as_view(), name="api-memory"),
     path("matters/<int:matter_id>/memory/", MemoryView.as_view(), name="api-matter-memory"),
+    path("matters/<int:matter_id>/relations/", RelationView.as_view(), name="api-relations"),
     path("matters/<int:matter_id>/analysis/", AnalysisView.as_view(), name="api-analysis"),
     path("matters/<int:matter_id>/suggestions/", SuggestionListView.as_view(), name="api-suggestions"),
     path("suggestions/<int:suggestion_id>/accept/", SuggestionAcceptView.as_view(), name="api-suggestion-accept"),

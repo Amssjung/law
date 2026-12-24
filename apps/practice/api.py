@@ -7,6 +7,7 @@ from rest_framework.views import APIView
 
 from apps.accounts.authentication import DeviceSessionAuthentication
 from apps.practice.analysis import analysis_request
+from apps.practice.relations import relation_request
 from apps.practice.documents import document_request
 from apps.practice.review_memory import memory_request
 from apps.practice.provenance import trace
@@ -419,6 +420,14 @@ class MemoryView(PrivateResultView):
 
     def post(self, request, matter_id=None):
         return finish(*memory_request(request.user, request.auth, matter_id, _json_object(request)))
+
+
+class RelationView(PrivateResultView):
+    def get(self, request, matter_id):
+        return finish(*relation_request(request.user, request.auth, matter_id))
+
+    def post(self, request, matter_id):
+        return finish(*relation_request(request.user, request.auth, matter_id, _json_object(request)))
 
 
 class AnalysisView(PrivateResultView):

@@ -1073,6 +1073,18 @@ class CaseCardAdoption(models.Model):
         ordering = ["id"]
 
 
+class MatterRelations(models.Model):
+    """仅保存律师勾选的本案线索和来源定位，不另存原文或自动登记事实。"""
+
+    matter = models.OneToOneField(PotentialMatter, on_delete=models.CASCADE, related_name="relations")
+    revision = models.PositiveIntegerField(default=0)
+    basis = models.CharField(max_length=64)
+    goal = models.CharField(max_length=24, blank=True)
+    events = models.JSONField(default=list)
+    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
+    reviewed_at = models.DateTimeField(auto_now=True)
+
+
 class AnalysisRun(models.Model):
     """一次有固定来源、须人工核对的联合分析。"""
 
