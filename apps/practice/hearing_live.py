@@ -61,16 +61,27 @@ def append_live(hearing_id: int, device_id: int, collection: str, item: dict, pr
         session[collection].append(item)
         del session[collection][:-MAX_LIVE_ROWS]
         if prompt:
+            if session["prompt"] and session["prompt"].get("_pack") != prompt.get("_pack"):
+                session["queue"].clear()
             session["prompt"] = prompt
             session["queue"].append({"body": prompt["queue"], "speaker": item["speaker"]})
             del session["queue"][:-MAX_LIVE_ROWS]
         return True
 
 
+def _snapshot(hearing_id):
+    session = _SESSIONS.get(hearing_id)
+    return deepcopy({key: session[key] for key in _empty()}) if session else _empty()
+
+
 def snapshot(hearing_id: int) -> dict:
     with _LOCK:
-        session = _SESSIONS.get(hearing_id)
-        return deepcopy({key: session[key] for key in _empty()}) if session else _empty()
+        return _snapshot(hearing_id)
+
+
+def live_state(hearing_id):
+    with _LOCK:
+        return _snapshot(hearing_id), _EPOCHS.setdefault(hearing_id, uuid4().hex)
 
 
 def wipe(hearing_id: int) -> None:

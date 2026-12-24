@@ -68,6 +68,11 @@ class WebsocketCommunicator(ApplicationCommunicator):
         await self.wait(timeout)
 
 
+def live_fields(opened):
+    state = opened.json()
+    return {key: state[key] for key in ("epoch", "record_version")}
+
+
 def permission_body(**overrides):
     body = {
         "record_version": 1,
@@ -208,7 +213,7 @@ class M4HearingTests(TestCase):
         self.add_pack(hearing_id, uploaded["inspection-draft.txt"], 1)
         first = self.client.post(
             f"/api/v1/hearings/{hearing_id}/utterances/",
-            data={"speaker": "买方代理人", "body": "第二批货我们从来没收到。"},
+            data={**live_fields(opened), "speaker": "买方代理人", "body": "第二批货我们从来没收到。"},
             content_type="application/json",
             **self.lawyer,
         )
@@ -219,7 +224,7 @@ class M4HearingTests(TestCase):
         self.assertTrue(assistant_view.json()["queue"])
         second = self.client.post(
             f"/api/v1/hearings/{hearing_id}/utterances/",
-            data={"speaker": "仲裁员", "body": "即使签收了，为什么就代表质量验收合格？"},
+            data={**live_fields(opened), "speaker": "仲裁员", "body": "即使签收了，为什么就代表质量验收合格？"},
             content_type="application/json",
             **self.lawyer,
         )
@@ -259,14 +264,14 @@ class M4HearingTests(TestCase):
         self.assertEqual(opened.status_code, 200, opened.content)
         noted = self.client.post(
             f"/api/v1/hearings/{hearing_id}/notes/",
-            data={"body": "M4MARK-NOTES-ONLY"},
+            data={**live_fields(opened), "body": "M4MARK-NOTES-ONLY"},
             content_type="application/json",
             **self.lawyer,
         )
         self.assertEqual(noted.status_code, 200, noted.content)
         spoken = self.client.post(
             f"/api/v1/hearings/{hearing_id}/utterances/",
-            data={"body": "只允许电子手记时的发言"},
+            data={**live_fields(opened), "body": "只允许电子手记时的发言"},
             content_type="application/json",
             **self.lawyer,
         )
@@ -286,7 +291,7 @@ class M4HearingTests(TestCase):
         self.assertEqual(opened.status_code, 200)
         live = self.client.post(
             f"/api/v1/hearings/{hearing_id}/utterances/",
-            data={"body": "M4MARK-COURT-ONLY"},
+            data={**live_fields(opened), "body": "M4MARK-COURT-ONLY"},
             content_type="application/json",
             **self.lawyer,
         )
@@ -303,7 +308,7 @@ class M4HearingTests(TestCase):
         hearing_id, opened = self.open_hearing(allow_retention=True, allow_filing=False)
         kept = self.client.post(
             f"/api/v1/hearings/{hearing_id}/utterances/",
-            data={"body": "M4MARK-TEXT-KEEP"},
+            data={**live_fields(opened), "body": "M4MARK-TEXT-KEEP"},
             content_type="application/json",
             **self.lawyer,
         )
@@ -384,7 +389,7 @@ class M4HearingTests(TestCase):
         hid, opened = self.open_hearing()
         url = f"/api/v1/hearings/{hid}/"
         for kind in ("notes", "utterances"):
-            response = self.client.post(url + kind + "/", {"body": "当庭临时核对"},
+            response = self.client.post(url + kind + "/", {**live_fields(opened), "body": "当庭临时核对"},
                                         content_type="application/json", **self.lawyer)
             self.assertEqual(response.status_code, 200)
         self.assertTrue(live_text_blob(hid))
@@ -404,10 +409,10 @@ class M4HearingTests(TestCase):
             self.assertFalse(restored.json()[field])
 
     def test_device_revocation_is_scoped_to_affected_hearings(self):
-        first, _ = self.open_hearing()
-        second, _ = self.open_hearing()
-        for hid, user in ((first, self.lawyer), (second, self.assistant)):
-            result = self.client.post(f"/api/v1/hearings/{hid}/notes/", {"body": "当庭手记"},
+        first, first_opened = self.open_hearing()
+        second, second_opened = self.open_hearing()
+        for hid, user, opened in ((first, self.lawyer, first_opened), (second, self.assistant, second_opened)):
+            result = self.client.post(f"/api/v1/hearings/{hid}/notes/", {**live_fields(opened), "body": "当庭手记"},
                                       content_type="application/json", **user)
             self.assertEqual(result.status_code, 200)
         revoke_device_sessions(Device.objects.get(device_key="device-demo-lawyer"))
@@ -553,7 +558,7 @@ class M4HearingSocketTests(TransactionTestCase):
             content_type="application/json",
             **self.lawyer,
         )
-        self.client.post(f"/api/v1/hearings/{hearing_id}/open/", content_type="application/json", **self.lawyer)
+        opened = self.client.post(f"/api/v1/hearings/{hearing_id}/open/", content_type="application/json", **self.lawyer)
 
         async def collaborate():
             lawyer_ws = WebsocketCommunicator(application, f"/ws/v1/hearings/{hearing_id}/")
@@ -570,7 +575,7 @@ class M4HearingSocketTests(TransactionTestCase):
             self.assertEqual((await assistant_ws.receive_json_from())["type"], "ready")
             spoken = await sync_to_async(self.client.post)(
                 f"/api/v1/hearings/{hearing_id}/utterances/",
-                data={"body": "两台会话协同", "speaker": "买方代理人"},
+                data={**live_fields(opened), "body": "两台会话协同", "speaker": "买方代理人"},
                 content_type="application/json",
                 **self.lawyer,
             )

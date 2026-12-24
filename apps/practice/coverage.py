@@ -2,6 +2,7 @@
 import re
 from collections import Counter
 
+from apps.practice.amount_mentions import CODE, CURRENCY, normalized
 from apps.practice.models import MaterialPage, MaterialRecord, ParseJob
 
 REASONS = {
@@ -19,7 +20,8 @@ REASONS = {
     "count": "页数不一致，位置待核",
 }
 COLUMNS = re.compile(r"\s*[|｜\t]\s*| {2,}")
-UNIT = re.compile(r"人民币|美元|港元|欧元|元|万元|[¥￥$]|\b(?:USD|CNY|RMB|EUR|HKD)\b", re.I)
+UNIT = re.compile(rf"(?:({CODE}))?([万亿]?)(元|圆|{CODE})?")
+NUMBER = re.compile(r"[-+]?\d[\d,]*(?:\.\d+)?")
 AMOUNT = re.compile(r"金额|价款|单价|合计|amount|price|total", re.I)
 
 
@@ -33,6 +35,45 @@ def table_rows(text):
     return rows
 
 
+def _unit(cell):
+    # 只解释金额列的完整表头单位或数值两侧的单位，不从说明栏借用「元」。
+    value = re.sub(r"[\s():/]", "", normalized(cell))
+    value = re.sub(r"^(?:收款|付款|交易|应付|应收|合同|结算|本期|实际|已付|未付)(?=金额|价款)", "", value)
+    value = re.sub(r"单位|金额|价款|单价|合计|AMOUNT|PRICE|TOTAL", "", value)
+    unit = UNIT.fullmatch(NUMBER.sub("", value, count=1))
+    if not unit or not (unit[1] or unit[3]):
+        return None
+    codes = {CURRENCY.get(token, token) for token in (unit[1], unit[3]) if token}
+    if len(codes) != 1 or codes & {"¥", "$"}:
+        return None
+    return unit[2], codes.pop()
+
+
+def _table_units(rows, columns):
+    found = set()
+    for column in columns:
+        header = None
+        column_units = set()
+        for cells in rows:
+            if column >= len(cells):
+                return False
+            cell = cells[column].strip()
+            if AMOUNT.search(cell):
+                header = _unit(cell)
+                if header:
+                    column_units.add(header)
+            elif NUMBER.search(normalized(cell)):
+                explicit = _unit(cell)
+                if explicit:
+                    column_units.add(explicit)
+                elif not header or not NUMBER.fullmatch(normalized(cell)):
+                    return False
+        if not column_units:
+            return False
+        found.update(column_units)
+    return len(found) == 1
+
+
 def locate_tables(pages):
     previous = None
     for page in pages:
@@ -42,14 +83,16 @@ def locate_tables(pages):
             previous = None
             continue
         lines = page.text.splitlines()
-        table = "\n".join(lines[r["line"] - 1] for r in rows)
+        cells = [COLUMNS.split(lines[r["line"] - 1].strip().strip("|｜")) for r in rows]
         adjacent = previous and previous[0] == rows[0]["columns"]
         if adjacent:
             info["possible_continuation"] = page.page_number - 1
-        monetary = bool(AMOUNT.search(table) or (adjacent and previous[1]))
-        previous = (rows[-1]["columns"], monetary)
+        columns = {i for row in cells for i, cell in enumerate(row) if AMOUNT.search(cell)}
+        if not columns and adjacent:
+            columns = previous[1]
+        previous = (rows[-1]["columns"], columns)
         info["rows"] = rows
-        if monetary and not UNIT.search(table) and not info.get("reason"):
+        if columns and not info.get("reason") and not _table_units(cells, columns):
             info["reason"] = "unit"
             page.status = MaterialPage.NEEDS_CHECK
 

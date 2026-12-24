@@ -103,14 +103,14 @@ def extract(source_id, raw):
                 sha256=hashlib.sha256(raw).hexdigest(), articles=articles)
 
 
-def build(folder, checked):
+def build(folder, checked, *, full=False):
     if checked > date.today() or checked < date(2023, 12, 5):
         raise ValueError("原页采集日期不符")
     sources = {key: extract(key, (folder / f"{key}.html").read_bytes()) for key in SOURCES}
     entries = []
     for key, source in sources.items():
         for i, (location, text) in enumerate(source["articles"].items(), 1):
-            if key == "233181" and not 463 <= i <= 594:
+            if not full and key == "233181" and not 463 <= i <= 594:
                 continue
             entries.append(dict(
                 jurisdiction="中国大陆", authority=source["authority"], kind="法规",
@@ -121,7 +121,11 @@ def build(folder, checked):
                 transition="待核时间效力规定及过渡规则。" if key == "233181" else "须另核本解释第六十九条。",
                 text=text,
             ))
-    pack = dict(label=f"TEST-公开原页摘录待核-{checked}", through=checked.isoformat(), entries=entries)
+            if full:
+                entries[-1].update(kind="法律" if key == "233181" else "司法解释",
+                                   test_source_sha256=source["sha256"])
+    scope = "全量" if full else "摘录"
+    pack = dict(label=f"TEST-公开原页{scope}待核-{checked}", through=checked.isoformat(), entries=entries)
     return sources, pack
 
 
@@ -160,8 +164,9 @@ def main():
     parser.add_argument("folder", type=Path)
     parser.add_argument("--collected", required=True, type=date.fromisoformat)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--full", action="store_true", help="整理两份公开原页全部条文，仅供测试配置离线复核")
     args = parser.parse_args()
-    sources, pack = build(args.folder, args.collected)
+    sources, pack = build(args.folder, args.collected, full=args.full)
     args.output.mkdir(parents=True, exist_ok=False)
     for name, value in (("sources", dict(collected=args.collected.isoformat(), status="待核", sources=sources)),
                         ("test-pack", pack)):

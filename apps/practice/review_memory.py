@@ -9,6 +9,7 @@ from django.utils import timezone
 from apps.accounts.audit import record_audit
 from apps.accounts.models import Team, User
 from apps.accounts.roles import ADMIN, REVIEWER
+from apps.practice import review_cards
 from apps.practice.access import HIDDEN, has_role, is_lawyer, matter_for_member, visible_matters
 from apps.practice.fulfillment import archive_locked
 from apps.practice.model_access import active_actor
@@ -17,12 +18,8 @@ from apps.practice.models import AnalysisRun, Issue, PotentialMatter, ReviewMemo
 from apps.practice.retrieval import check_restore
 
 PREFERENCES = {"quote_first": "原文在前", "candidate_first": "候选在前（默认）"}
-CHECKS = {
-    "acceptance": "核对检验条款和双方签署记录，签收与质量验收分开判断。",
-    "payer": "核对付款主体、委托关系、流水和款项归属。",
-    "date": "核对日期、批次及原始凭证，保留相反记录。",
-    "authority": "核对授权范围和有效期，区分谈判与签约权限。",
-}
+CHECKS = {code: card["check"] for code, card in review_cards.CARDS.items()}
+OUTCOMES = ("helped", "repeated", "irrelevant", "")
 SHARED = ("team", "firm")
 PRIVATE = ("personal", "feedback")
 STALE = (409, "记录、来源或权限已变化，请刷新后再核对", None)
@@ -48,21 +45,37 @@ def _visible(user, matter):
     return query.filter(matter=None).filter(Q(scope="personal", author=user) | shares)
 
 
-def _valid(row, now):
-    if row.expires_at <= now:
+def _valid(row, now, verified=None):
+    if row.expires_at <= now or row.scope not in (*PRIVATE, *SHARED, "case"):
+        return False
+    if row.scope == "personal":
+        return row.code in PREFERENCES
+    if row.code not in CHECKS or row.template_digest != review_cards.fingerprint(row.code):
         return False
     if row.scope == "case":
         return (row.issue_id is not None and row.issue.matter_id == row.matter_id
                 and row.issue.record_version == row.issue_version)
     if row.scope == "feedback":
-        return (row.source_id is not None and row.source.matter_id == row.matter_id
-                and row.source.requester_id == row.author_id and row.source.status == AnalysisRun.COMPLETE
-                and row.source.revision == row.source_revision)
-    if row.scope in SHARED and row.status == "pending":
+        from apps.practice.analysis import _validate
+
+        if (not row.source_id or row.source.matter_id != row.matter_id
+                or row.source.requester_id != row.author_id or row.source.status != AnalysisRun.COMPLETE
+                or row.source.revision != row.source_revision):
+            return False
+        # 案件锁下只读复验，避免旧轮次未被重新打开时继续沿用过时反馈。
+        if verified is None:
+            verified = {}
+        if row.source_id not in verified:
+            verified[row.source_id] = bool(_validate(row.source, invalidate=False))
+        return verified[row.source_id]
+    if row.scope in SHARED and row.status in ("pending", "active"):
         authors = User.objects.filter(pk=row.author_id, is_active=True, firm_id=row.firm_id)
         if row.scope == "firm":
-            return authors.filter(groups__name=ADMIN).exists()
-        return authors.filter(memberships__team_id=row.team_id).exists()
+            authors = authors.filter(groups__name=ADMIN)
+        else:
+            authors = authors.filter(memberships__team_id=row.team_id)
+        if not authors.exists():
+            return False
     if row.scope in SHARED and row.status == "active":
         if not row.reviewer_id or row.reviewer_id == row.author_id or not row.reviewed_at:
             return False
@@ -98,15 +111,25 @@ def _actions(user, row, valid):
 def _view(user, matter):
     now = timezone.now()
     rows = list(_visible(user, matter).select_related("issue", "team", "source").order_by("-pk"))
-    applied = {}
+    applied, verified, assessments = {}, {}, {}
     permitted = visible_matters(user).filter(status=PotentialMatter.FILED)
     uses = ReviewMemoryUse.objects.filter(memory__in=rows, run__matter__in=permitted, run__requester=user)
-    for memory, version, run in uses.values_list("memory_id", "revision", "run_id").order_by("run_id"):
-        applied.setdefault(memory, []).append([version, run])
+    for use in uses.select_related("run", "memory").only(
+            "memory_id", "revision", "run_id", "first_used_at", "outcome", "outcome_revision",
+            "run__matter_id", "run__status", "run__created_at", "run__reviewed_at",
+            "memory__scope", "memory__author_id", "memory__revision", "memory__source_id", "memory__created_at",
+    ).order_by("run_id"):
+        applied.setdefault(use.memory_id, []).append([use.revision, use.run_id])
+        if (matter and use.memory.scope == "feedback" and use.memory.author_id == user.pk
+                and use.run.matter_id == matter.pk and use.revision == use.memory.revision
+                and _eligible(use.memory, use.run, use)):
+            assessments.setdefault(use.memory_id, []).append(dict(
+                run=use.run_id, outcome=use.outcome, revision=use.outcome_revision,
+            ))
     locked = matter and archive_locked(matter)
     items = []
     for row in rows:
-        valid = _valid(row, now)
+        valid = _valid(row, now, verified)
         actions = _actions(user, row, valid)
         if locked:
             actions = [op for op in actions if row.scope == "feedback" and op in ("withdraw", "delete")]
@@ -115,8 +138,11 @@ def _view(user, matter):
                           created=row.created_at.isoformat(), mine=row.author_id == user.pk,
                           team=row.team.name if row.team_id else None, issue=row.issue_id,
                           issue_version=row.issue_version, source=row.source_id, approved=bool(row.reviewed_at),
-                          uses=applied.get(row.pk, []), actions=actions))
-    return dict(records=items, preferences=PREFERENCES, checks=CHECKS,
+                          uses=applied.get(row.pk, []), actions=actions,
+                          assessments=assessments.get(row.pk, []) if valid and not locked and row.status == "active" else [],
+                          current_template=row.scope == "personal" or (
+                              row.code in CHECKS and row.template_digest == review_cards.fingerprint(row.code))))
+    return dict(records=items, preferences=PREFERENCES, checks=CHECKS, cards=review_cards.CARDS,
                 teams=[] if matter else list(_teams(user).values("id", "name")),
                 firm_submit=not matter and has_role(user, ADMIN), case_submit=bool(matter and not locked and is_lawyer(user)),
                 issues=list(Issue.objects.filter(matter=matter).values("id", "title", "record_version")) if matter else [])
@@ -161,6 +187,39 @@ def _create(user, matter, data):
     return row, None
 
 
+def _eligible(row, run, use):
+    # 仅计后续轮次、在人工核对前已经展示过的同版提示。汇总后补看的提示不能追认。
+    return (row.source_id and run.pk > row.source_id and run.created_at >= row.created_at
+            and run.status == AnalysisRun.COMPLETE and run.reviewed_at and use.first_used_at <= run.reviewed_at)
+
+
+def _assess(user, matter, data):
+    from apps.practice.analysis import _validate
+
+    if (not matter or set(data) != {"action", "id", "revision", "run", "run_revision", "outcome", "outcome_revision"}
+            or not all(_id(data[k]) for k in ("id", "revision", "run", "run_revision"))
+            or type(data["outcome_revision"]) is not int or data["outcome_revision"] < 0
+            or data["outcome"] not in OUTCOMES):
+        return INVALID
+    run = AnalysisRun.objects.select_for_update().filter(
+        pk=data["run"], matter=matter, requester=user, status=AnalysisRun.COMPLETE).first()
+    row = _visible(user, matter).select_for_update().filter(
+        pk=data["id"], scope="feedback", author=user, status="active").first()
+    if not run or not row:
+        return HIDDEN_RESULT
+    use = ReviewMemoryUse.objects.select_for_update().filter(memory=row, revision=row.revision, run=run).first()
+    if (not use or row.revision != data["revision"] or run.revision != data["run_revision"]
+            or use.outcome_revision != data["outcome_revision"] or not _eligible(row, run, use)
+            or not _validate(run) or not _valid(row, timezone.now())):
+        return STALE
+    use.outcome = data["outcome"]
+    use.outcome_revision += 1
+    use.assessed_at = timezone.now() if use.outcome else None
+    use.save(update_fields=["outcome", "outcome_revision", "assessed_at"])
+    record_audit(user, "memory.assess", "更新私人复验", target_type="memory", target_id=row.pk, anonymous=True)
+    return 200, "", _view(user, matter)
+
+
 @transaction.atomic
 def memory_request(user, session, matter_id=None, data=None):
     try:
@@ -180,6 +239,8 @@ def memory_request(user, session, matter_id=None, data=None):
         return 200, "", _view(user, matter)
     User.objects.select_for_update(no_key=True).get(pk=user.pk)
     action = data.get("action")
+    if action == "assess":
+        return _assess(user, matter, data)
     if action == "create":
         row, error = _create(user, matter, data)
         if error:
@@ -210,6 +271,8 @@ def memory_request(user, session, matter_id=None, data=None):
         row.code = data["code"]
         if not isinstance(row.code, str) or row.code not in (PREFERENCES if row.scope == "personal" else CHECKS):
             return INVALID
+        if row.scope != "personal":
+            row.template_digest = review_cards.fingerprint(row.code)
     if action == "delete":
         row.delete()
     else:
@@ -238,7 +301,8 @@ def presentation(run):
     records = ((global_rows | _visible(user, matter)).filter(status="active", expires_at__gt=timezone.now())
                .select_related("issue", "source").select_for_update(of=("self",)).order_by("pk"))
     now = timezone.now()
-    rows = [row for row in records if _valid(row, now)]
+    verified = {run.pk: True}
+    rows = [row for row in records if _valid(row, now, verified)]
     if not rows:
         return None
     counts = Counter(r.code for r in rows if r.scope == "feedback")

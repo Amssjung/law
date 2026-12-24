@@ -7,8 +7,11 @@ type Entry = {
   expires: string; created: string; mine: boolean; approved: boolean; actions: string[];
   issue: number | null; issue_version: number | null; source: number | null; team: string | null;
   uses: [number, number][];
+  current_template: boolean;
+  assessments: { run: number; outcome: string; revision: number }[];
 };
 type List = {
+  cards: Record<string, { scope: string; challenge: string; exception: string }>;
   preferences: Record<string, string>; checks: Record<string, string>; records: Entry[];
   teams: { id: number; name: string }[]; issues: { id: number; title: string; record_version: number }[];
   firm_submit: boolean; case_submit: boolean;
@@ -20,6 +23,9 @@ export const scopeNames: Record<Scope, string> = {
 const states: Record<string, string> = { active: "生效中", paused: "已停用", withdrawn: "已撤回", pending: "等待独立审核" };
 const actions: Record<string, string> = {
   approve: "批准共享", correct: "纠正", withdraw: "撤回", pause: "停用", resume: "重新启用", delete: "删除",
+};
+const outcomes: Record<string, string> = {
+  helped: "有帮助", repeated: "问题仍出现", irrelevant: "本轮不适用", "": "清除评价",
 };
 const field = "max-w-full rounded-md border border-stone-300 bg-white px-2 py-1.5 text-sm disabled:opacity-50";
 
@@ -64,7 +70,7 @@ export function ReviewMemory({ base, token, matterId, source }: Props) {
   useEffect(() => {
     if (open) void load();
     return () => { ++epoch.current; };
-  }, [open, base, token, matterId]);
+  }, [open, base, token, matterId, source?.id, source?.revision]);
 
   const scopes: Scope[] = matterId ? ["feedback"] : ["personal"];
   if (list?.teams.length) scopes.push("team");
@@ -74,6 +80,29 @@ export function ReviewMemory({ base, token, matterId, source }: Props) {
   const shared = scope === "firm" || scope === "team";
   const canCreate = code && scopes.includes(scope) && (scope !== "case" || issue)
     && (scope !== "feedback" || source) && (scope !== "team" || target);
+
+  function details(value: string) {
+    const card = list?.cards?.[value];
+    return card && <div className="space-y-1 text-stone-700">
+      <p>{card.scope}，{card.challenge}</p><p>{card.exception}</p>
+    </div>;
+  }
+
+  function assess(item: Entry) {
+    const entry = item.assessments?.find(a => a.run === source?.id);
+    if (!entry || !source) return null;
+    return <div className="space-y-1 rounded bg-teal-50 p-2">
+      <p>本轮私人复验 · {outcomes[entry.outcome] && entry.outcome ? outcomes[entry.outcome] : "未评价"}</p>
+      <p>只记录本人感受，不自动判定正确率或更改清单。</p>
+      <div className="flex flex-wrap gap-2">
+        {Object.entries(outcomes).map(([value, label]) => value !== entry.outcome &&
+          <button className={field} disabled={busy} type="button" key={value}
+            onClick={() => void load({ action: "assess", id: item.id, revision: item.revision,
+              run: source.id, run_revision: source.revision, outcome: value, outcome_revision: entry.revision })}>
+            {label}</button>)}
+      </div>
+    </div>;
+  }
 
   function create() {
     void load({
@@ -115,6 +144,7 @@ export function ReviewMemory({ base, token, matterId, source }: Props) {
             {shared ? "提交审核" : scope === "feedback" ? "记录本轮纠错" : "保存设置"}
           </button>
         </fieldset>
+        {details(code)}
         {scope === "feedback" && <p>{source ? "仅本人可见，关联本案已汇总的第 " + source.id + " 轮。每轮同类只计一次。"
           : "请先完成一轮联合分析，再选择要纠正的问题。"}</p>}
         {scope === "personal" && <p>同一时间只保留一项生效偏好，修改请点下方的“纠正”。停用或撤回后恢复默认顺序。</p>}
@@ -123,7 +153,11 @@ export function ReviewMemory({ base, token, matterId, source }: Props) {
         {list.records.map(item => <article key={item.id} className="space-y-2 rounded border border-stone-200 bg-white p-3">
           <p className="font-medium">{scopeNames[item.scope]}{item.team && " · " + item.team}
             {" · "}{!item.valid && item.status !== "withdrawn" ? "已过期或依据失效，不再应用" : states[item.status]}</p>
-          <p>{(item.scope === "personal" ? list.preferences : list.checks)[item.code]}</p>
+          {item.current_template === false ? <p>清单版本已变化，请撤回后重新提交。</p> : <>
+            <p>{(item.scope === "personal" ? list.preferences : list.checks)[item.code]}</p>
+            {details(item.code)}
+          </>}
+          {assess(item)}
           <p className="text-stone-600">来源为{item.mine ? "本人选择" : "他人提交"}{item.approved && " · 已独立审核"}
             {item.source && " · 分析 #" + item.source}{item.issue && " · 争点 #" + item.issue + " 第 " + item.issue_version + " 版"}
             {" · "}第 {item.revision} 版 · 至 {new Date(item.expires).toLocaleString()}</p>
@@ -137,6 +171,7 @@ export function ReviewMemory({ base, token, matterId, source }: Props) {
               onChange={e => setEdit({ ...edit, value: e.target.value })}>
               {options(item.scope === "personal" ? list.preferences : list.checks)}
             </select>}
+            {edit.op === "correct" && details(edit.value)}
             {edit.op === "approve" && <span>已核对适用范围、用途和到期时间</span>}
             {edit.op === "delete" && <span>永久删除个人记录和展示关联</span>}
             <button type="button" className={field} disabled={busy || (edit.op === "correct" && edit.value === item.code)}

@@ -3,7 +3,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from apps.accounts.audit import record_audit
-from apps.practice import draft_checks, legal_sources
+from apps.practice import draft_checks, legal_sources, payment_terms
 from apps.practice.access import HIDDEN, is_lawyer, matter_for_member
 from apps.practice.decisions import _active_authorization
 from apps.practice.fulfillment import archive_locked
@@ -78,7 +78,9 @@ def report(user, decision, last, proposal=None):
         errors.append("缺少本方案当前有效的独立签约凭证，客户指示和内部复核均不能代替签约授权。")
     elif purpose == "sign" and (draft_checks.limited_authority(auth.scope)
                                  or draft_checks.limited_authority(auth.voucher)):
-        errors.append("签约凭证或范围仅允许协商，请承办律师重新核实授权。")
+        errors.append("签约授权受限或仍需确认，请承办律师重新核实授权。")
+    elif purpose == "sign" and payment_terms.outside_scope(auth.scope, text, matter.counterparty):
+        errors.append("付款对象、金额或条件与签约授权范围无法对应，请重新核实授权。")
     citation = draft_checks.check_citation(edition, legal)
     if legal and not citation:
         errors.append("法源、时段、版本或引文未通过核验，请对照当前获准原文。")

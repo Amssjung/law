@@ -273,11 +273,15 @@ class RestoreDocuments(Work, TransactionTestCase):
         with tempfile.TemporaryDirectory() as root, override_settings(BACKUP_ROOT=root):
             backup = create_backup("ai11")
             self.act(approved, "withdraw")
+            original = self.headers
             with isolated_restore(backup) as (db, _):
+                self.headers = self.host.auth("demo-assistant")
+                self.lawyer = self.host.auth("demo-lawyer")
                 self.read(503)
                 call_command("confirm_retrieval_review", reviewed_database=db.settings_dict["NAME"])
                 restored = self.read()
                 self.assertEqual(restored["status"], "stale")
                 self.act(approved, "approve", 403, self.lawyer)
                 self.approve(self.act(restored))
+        self.headers = original
         self.assertEqual(self.read()["status"], "withdraw")

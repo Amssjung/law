@@ -4,17 +4,17 @@ from unittest import skipUnless
 
 from django.conf import settings
 from django.core.management import call_command
-from django.test import LiveServerTestCase
 from playwright.sync_api import expect
 
 from scripts.ai3.check_ocr import sample
-from tests.e2e.m3_desktop import database_call, desktop_window
+from tests.e2e.desk_server import DeskServerTestCase, desk_window
+from tests.e2e.m3_desktop import database_call
 from tests.integration.test_m2_materials import PASSWORD
 from tests.integration.test_m7_ops import material_host
 
 
 @skipUnless(os.environ.get("LAW_AI3_LIVE") == "1", "需要显式启用 AI-3 桌面测试")
-class CoverageDesktop(LiveServerTestCase):
+class CoverageDesktop(DeskServerTestCase):
     host = "127.0.0.1"
 
     def test_page_review(self):
@@ -25,13 +25,13 @@ class CoverageDesktop(LiveServerTestCase):
         response = host.upload(headers, matter, "coverage.pdf", sample(6), "ai3-live-import")
         self.assertEqual(response.status_code, 201)
         call_command("run_worker", "--once")
-        with desktop_window() as (page, _, _):
+        with desk_window(self) as (base, page):
             def click(name):
                 page.get_by_role("button", name=name, exact=True).click()
 
             page.evaluate("localStorage.setItem('lawfirm.deviceKey','device-demo-lawyer')")
             page.reload()
-            page.get_by_placeholder("https://firm.example", exact=True).fill(self.live_server_url)
+            page.get_by_placeholder("https://firm.example", exact=True).fill(base)
             click("连接本所服务")
             page.get_by_label("账号", exact=True).fill("demo-lawyer")
             page.get_by_label("密码", exact=True).fill(PASSWORD)

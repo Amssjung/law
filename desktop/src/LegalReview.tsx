@@ -13,12 +13,21 @@ export type LegalReport = {
   matter_type: string;
   issues: { id: number; title: string; evidence: { material_id: number; version: number; page: number;
     supports: boolean; scope: string; limitation: string }[] }[];
-  catalog: { id: number; label: string; through: string; approved_at: string; choices: [string, string, string][] } | null;
-  verification: { status: string; checked_quote: boolean; concerns: string[]; candidates: Entry[]; next_step: string } | null;
+  catalog: { id: number; label: string; through: string; approved_at: string; choices: [string, string, string][]; kinds?: string[][] } | null;
+  verification: { status: string; checked_quote: boolean;
+    locations?: { candidate: number; start: number; end: number; repeated: boolean }[]; concerns: string[]; candidates: Entry[]; next_step: string } | null;
 };
 
 const input = "block w-full min-w-0 rounded-md border border-stone-300 bg-white px-2 py-2";
 const scopes: Record<string, string> = { payment: "付款", quality: "质量", delivery: "交付", other: "其他" };
+
+function LocatedText({ text, hit }: { text: string; hit?: { start: number; end: number } }) {
+  if (!hit) return text;
+  // 后端按 Unicode 码点计数，避免罕见汉字导致 UTF-16 偏移错位。
+  const chars = Array.from(text);
+  return <>{chars.slice(0, hit.start).join("")}<mark>{chars.slice(hit.start, hit.end).join("")}</mark>
+    {chars.slice(hit.end).join("")}</>;
+}
 
 export function LegalReview({ data, last, verify }: {
   data: LegalReport; last: LegalQuery | null; verify: (query: LegalQuery) => void;
@@ -32,7 +41,17 @@ export function LegalReview({ data, last, verify }: {
   const [version, setVersion] = useState(last?.version ?? "");
   const [quote, setQuote] = useState(last?.quote ?? "");
   const [edited, setEdited] = useState(false);
+  const [kind, setKind] = useState("");
+  const [search, setSearch] = useState("");
+  const kinds = Array.from(new Set(catalog?.kinds?.flat()));
+  const options = catalog?.choices.map((row, index) => ({ row, index })).filter(({ row, index }) =>
+    (!kind || catalog.kinds?.[index]?.includes(kind)) &&
+    search.trim().split(/\s+/).every(word => row.some(field => field.includes(word)))) ?? [];
   const result = edited ? null : data.verification;
+
+  function resetSelection() {
+    setRegion(""); setIdentifier(""); setLocator(""); setVersion(""); setQuote("");
+  }
 
   return <section aria-label="专业分析与法源核验" className="mt-1 grid gap-3 border-t border-stone-300 pt-3">
     <h4 className="font-semibold">第三层 · 专业分析与法源核验</h4>
@@ -50,7 +69,7 @@ export function LegalReview({ data, last, verify }: {
     </article>)}
     {!catalog ? <p className="text-amber-900">本所没有可用的获准法源库。法律依据待核，暂不能作出适用判断。</p> : <>
       <p>本所法源库 · {catalog.label} · 更新截至 {catalog.through} · 批次 #{catalog.id}</p>
-      {catalog.label.startsWith("TEST-") && <p className="text-amber-900">虚构测试资料，禁止作为办案依据。</p>}
+      {catalog.label.startsWith("TEST-") && <p className="text-amber-900">测试资料，禁止作为办案依据。</p>}
       <form autoComplete="off" className="grid gap-2 md:grid-cols-2" onChange={() => setEdited(true)}
         onSubmit={event => {
           event.preventDefault();
@@ -58,6 +77,13 @@ export function LegalReview({ data, last, verify }: {
             identifier: identifier.trim(), locator: locator.trim(), start, end: end || start,
             version: version.trim(), quote: quote.trim() });
         }}>
+        <label>法源类别<select className={input} value={kind} onChange={e => { resetSelection(); setKind(e.target.value); }}>
+          <option value="">全部类别</option>
+          {kinds.map(name => <option key={name}>{name}</option>)}
+        </select></label>
+        <label>筛选目录<input className={input} value={search} maxLength={200} placeholder="名称、法域或条号，空格分隔"
+          onChange={e => { resetSelection(); setSearch(e.target.value); }} /></label>
+        <p className="md:col-span-2 text-stone-600">符合 {options.length} 项，显示前 100 项。筛选仅缩小目录范围，请选定条目后核对下方输入。</p>
         <label className="md:col-span-2">获准目录
           <select className={input} defaultValue="" onChange={e => {
             const choice = catalog.choices[Number(e.target.value)];
@@ -67,7 +93,7 @@ export function LegalReview({ data, last, verify }: {
             e.target.value = "";
           }}>
             <option value="">选择目录项，或在下方手填核对</option>
-            {catalog.choices.map((row, i) => <option key={i} value={i}>{row.join(" · ")}</option>)}
+            {options.slice(0, 100).map(({ row, index }) => <option key={index} value={index}>{row.join(" · ")}</option>)}
           </select>
         </label>
         <label>法域（多个用顿号分隔）<input className={input} required value={region} onChange={e => setRegion(e.target.value)} /></label>
@@ -91,7 +117,11 @@ export function LegalReview({ data, last, verify }: {
             <p>{row.kind} · {row.authority} · {row.language} · {row.translation ? "译文" : "原文"}</p>
             <p>生效 {row.effective} · 首个失效日 {row.expires || "未列明"} · 核验日 {row.verified_on}</p>
             <p>来源 · {row.source}</p>
-            <blockquote className="max-h-64 overflow-auto whitespace-pre-wrap border-l-2 border-stone-300 pl-3">{row.text}</blockquote>
+            {result.locations?.filter(hit => hit.candidate === i).map(hit =>
+              <p key={hit.start} className="text-stone-700">原文第 {hit.start + 1} 至 {hit.end} 字{hit.repeated && " · 仅标出首处，请补足上下文"}</p>)}
+            <blockquote className="max-h-64 overflow-auto whitespace-pre-wrap border-l-2 border-stone-300 pl-3">
+              <LocatedText text={row.text} hit={result.locations?.find(hit => hit.candidate === i)} />
+            </blockquote>
             <p>适用前提 · {row.conditions}</p>
             <p>过渡条款 · {row.transition || "未列明，请另核"}</p>
           </article>)}

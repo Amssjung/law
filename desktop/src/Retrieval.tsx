@@ -4,6 +4,7 @@ import { apiRequest, detailOf } from "@/api";
 type Hit = {
   id: number; version: number; page: number | null; name: string; quote: string;
   offset: number; caution: boolean; template: boolean;
+  duplicates?: { id: number; version: number; page: number | null; offset: number }[];
 };
 type Report = {
   results: Hit[]; complete: boolean; skipped: number; vector_used: boolean; notice: string;
@@ -100,6 +101,13 @@ export function Retrieval({ base, token, matterId }: { base: string; token: stri
             {hit.caution && <p className="text-amber-800">含否定或差异措辞，请与其他记录对照</p>}
             {hit.template && <p className="text-amber-800">可能是模板或说明，注意核实</p>}
             <blockquote className="whitespace-pre-wrap">{hit.quote}</blockquote>
+            {hit.duplicates?.length ? <details>
+              <summary className="cursor-pointer">另有 {hit.duplicates.length} 处相同原文，不能据此重复计证</summary>
+              {hit.duplicates.map(d => <p key={d.id + "/" + d.page + "/" + d.offset}>
+                {d.page === null ? "案例卡" : "材料"} #{d.id} · 第 {d.version} 版
+                {d.page !== null && <> · 第 {d.page} 页</>} · 第 {d.offset + 1} 字起
+              </p>)}
+            </details> : null}
           </article>
         ))}
       </>}

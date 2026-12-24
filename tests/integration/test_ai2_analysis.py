@@ -264,13 +264,19 @@ class RecoveryTests(Scenario, TransactionTestCase):
         action = self.ready()
         with tempfile.TemporaryDirectory() as root, override_settings(BACKUP_ROOT=root):
             backup = create_backup("ai2-waiting")
+            original = self.headers
             with isolated_restore(backup):
-                self.assertEqual(self.latest()["status"], Run.REVIEW)
+                self.assertEqual(self.client.get(self.path, **original).status_code, 401)
+                self.headers = self.host.auth("demo-assistant")
+                self.assertEqual(self.latest()["status"], Run.STALE)
                 self.assertEqual(jobs.process_analysis(), 0)
-                self.post(action)
+                self.post(action, 409)
+                self.start["request_id"] = str(uuid4())
+                self.post(self.ready())
                 self.assertEqual(jobs.process_analysis(), 1)
                 self.assertEqual(self.latest()["status"], Run.COMPLETE)
                 self.assertEqual(AuditEvent.objects.filter(action="analysis.complete").count(), 1)
+        self.headers = original
         self.assertEqual(self.latest()["status"], Run.REVIEW)
 
     def test_failed_receipt_transaction_rolls_back_summary(self):

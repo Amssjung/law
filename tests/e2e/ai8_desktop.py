@@ -82,12 +82,23 @@ class TeamDesktop(LiveServerTestCase):
             for label in ("第一层 · 所选页事实", "第二层 · 当前材料时间线", "第三层 · 争点、证据与风险",
                           "虚构发货日期争议", "同批次动作日期不一", "尚缺有效引证"):
                 expect(joint).to_contain_text(label)
+            joint.get_by_text("分批摘要 · 共 2 批", exact=True).click()
             for text in TIMELINE:
                 expect(joint.get_by_label("专业复核")).to_contain_text(text)
+                expect(joint).to_contain_text("原句日期 · " + text.split("：", 1)[1].split()[0])
+            expect(joint).to_contain_text("有引文")
+            print("逐批摘要展示两份原句日期和引文位置")
+            expect(joint).to_contain_text("不同日期可能对应分次履行或补记")
+            joint.get_by_label("核对意见 1", exact=False).first.select_option("retain")
+            joint.get_by_label("核对意见 3", exact=False).first.select_option("supplement")
             self.assertEqual(action("已核对候选和异议，请汇总")["status"], "active")
             work()
             expect(joint.get_by_text("联合分析 · 已汇总")).to_be_visible()
             expect(joint).to_contain_text("同批次动作日期不一")
+            expect(joint).to_contain_text("核对意见 1 · 保留分歧")
+            expect(joint).to_contain_text("核对意见 2 · 待核")
+            expect(joint).to_contain_text("核对意见 3 · 建议补证")
+            print("原文异议与反方假设分开显示，汇总后分别保留核对选择和待核项")
             self.assertEqual(database_call(lambda: AuditEvent.objects.filter(action="analysis.complete").count()), 1)
             self.assertFalse(database_call(lambda: FactStatement.objects.exists() or SkillSuggestion.objects.exists()))
             print("本机模型、分层报告、两份异议原文和人工核对后单次汇总通过")

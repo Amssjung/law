@@ -1,3 +1,4 @@
+import http.client
 from functools import wraps
 
 from django.contrib import messages
@@ -287,7 +288,7 @@ def alias_change(request):
     return redirect("manage-aliases")
 
 
-def _model_context(request, error=""):
+def _model_context(request, error="", *, inventory=None):
     from django.conf import settings
 
     from apps.practice.skills import ensure_model_setting, purpose_rows
@@ -297,6 +298,7 @@ def _model_context(request, error=""):
         request,
         error=error,
         purposes=purpose_rows(request.user),
+        inventory=inventory,
         model_backend=settings.MODEL_BACKEND,
         allowed_model=setting.allowed_model,
         service_model=settings.OLLAMA_MODEL,
@@ -305,19 +307,38 @@ def _model_context(request, error=""):
 
 @manage_only
 def model_policy(request):
+    from apps.practice import model_gateway
+
+    if request.GET.get("local") == "1":
+        try:
+            choices = sorted(model_gateway.inventory(generation_only=True).items())
+        except (OSError, http.client.HTTPException, ValueError, RecursionError):
+            choices = []
+        return render(request, "manage/model.html", _model_context(request, inventory=choices))
     return render(request, "manage/model.html", _model_context(request))
 
 
 @manage_only
 @require_POST
 def model_purpose(request):
-    from apps.practice.skills import set_purpose, set_retention
+    from apps.practice.skills import set_purpose, set_retention, set_route
 
     action = request.POST.get("action", "")
     purpose = request.POST.get("purpose", "")
     if action in {"enable", "disable"}:
         updated = set_purpose(request.user, purpose, action == "enable")
         error = "只能调整既定用途"
+    elif action in {"pin", "inherit"}:
+        name = digest = ""
+        if action == "pin":
+            name, _, digest = request.POST.get("selection", "").partition("|")
+        try:
+            updated = (action == "inherit" or bool(name and digest)) and set_route(
+                request.user, purpose, name, digest, request.POST.get("revision", ""),
+            )
+        except (OSError, http.client.HTTPException, ValueError, RecursionError):
+            updated = False
+        error = "未保存。请刷新并核对当前版本、本机生成模型和完整摘要。"
     elif action == "retain":
         updated = set_retention(request.user, purpose, request.POST.get("retention", ""))
         error = "只能选择既定的留存限制"

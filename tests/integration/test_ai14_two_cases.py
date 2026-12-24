@@ -30,7 +30,7 @@ class TwoCases(Work, TestCase):
         court.add_pack(hid, sources["email-damage.txt"], 2)
         court.add_pack(hid, sources["delivery-receipt.txt"], 3)
         url = f"/api/v1/hearings/{hid}/"
-        prompt = self.client.post(url + "utterances/", {"speaker": "买方代理人", "body": "第二批货我们从来没收到。"},
+        prompt = self.client.post(url + "utterances/", {**hearing.live_fields(opened), "speaker": "买方代理人", "body": "第二批货我们从来没收到。"},
                                   content_type="application/json", **self.lawyer)
         self.assertEqual(prompt.json()["prompt"]["citations"], ["证据 7 第 2 页", "证据 4 第 3 页"])
         transcript = self.client.post(url + "transcript/", {

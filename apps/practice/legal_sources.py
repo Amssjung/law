@@ -10,7 +10,10 @@ from django.utils import timezone
 from apps.practice.model_gateway import AccessChanged
 from apps.practice.models import EvidenceLink, Issue, LegalEdition
 
-MAX_BYTES = 1_000_000
+MAX_BYTES = 8_000_000
+MAX_ENTRIES = 5000
+KINDS = ("法律", "行政法规", "地方性法规", "规章", "司法解释", "裁判", "法规")
+IDENTITY = ("jurisdiction", "identifier", "locator", "version", "language", "translation")
 FIELDS = {
     "jurisdiction": 80, "authority": 200, "identifier": 200, "locator": 120, "version": 100,
     "kind": 32, "source": 500, "language": 40, "conditions": 2000, "text": 12000,
@@ -41,6 +44,10 @@ def fingerprint(label, through, entries):
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+def identity(row):
+    return tuple(row[key] for key in IDENTITY)
+
+
 def parse_pack(raw):
     if not raw or len(raw) > MAX_BYTES:
         raise ValueError(INVALID)
@@ -49,22 +56,28 @@ def parse_pack(raw):
         raise ValueError(INVALID)
     label, through, entries = data["label"], day(data["through"]), data["entries"]
     today = timezone.localdate()
-    if (not clean(label, 100) or through > today or not isinstance(entries, list) or not 1 <= len(entries) <= 500
+    if (not clean(label, 100) or through > today or not isinstance(entries, list) or not 1 <= len(entries) <= MAX_ENTRIES
             or (settings.APP_ENV != "test" and label.startswith("TEST-"))):
         raise ValueError(INVALID)
     seen = set()
+    required = FIELDS.keys() | DATES | {"transition", "translation"}
     for row in entries:
-        if (not isinstance(row, dict) or row.keys() != FIELDS.keys() | DATES | {"transition", "translation"}
+        if (not isinstance(row, dict) or row.keys() - {"test_source_sha256"} != required
                 or any(not clean(row[k], limit) for k, limit in FIELDS.items())
-                or row["kind"] not in ("法规", "裁判") or type(row["translation"]) is not bool
+                or row["kind"] not in KINDS or type(row["translation"]) is not bool
                 or not clean(row["transition"], 2000, optional=True)):
+            raise ValueError(INVALID)
+        if "test_source_sha256" in row and (
+                settings.APP_ENV != "test" or not label.startswith("TEST-")
+                or not isinstance(row["test_source_sha256"], str)
+                or not re.fullmatch("[0-9a-f]{64}", row["test_source_sha256"])):
             raise ValueError(INVALID)
         start = day(row["effective"])
         if row["expires"] is not None and day(row["expires"]) <= start:
             raise ValueError(INVALID)
         if not through <= day(row["verified_on"]) <= today:
             raise ValueError(INVALID)
-        key = tuple(row[k] for k in ("jurisdiction", "identifier", "locator", "version", "language", "translation"))
+        key = identity(row)
         if key in seen:
             raise ValueError(INVALID)
         seen.add(key)
@@ -72,7 +85,9 @@ def parse_pack(raw):
 
 
 def intact(edition):
-    return edition.digest == fingerprint(edition.label, edition.through, edition.entries)
+    return (edition.digest == fingerprint(edition.label, edition.through, edition.entries)
+            and (settings.APP_ENV == "test" or not (
+                edition.label.startswith("TEST-") or any("test_source_sha256" in row for row in edition.entries))))
 
 
 def active_edition(firm_id, *, lock=False):
@@ -81,8 +96,7 @@ def active_edition(firm_id, *, lock=False):
         editions = editions.select_for_update()
     edition = editions.filter(firm_id=firm_id, status=LegalEdition.ACTIVE).first()
     if (edition and edition.approved_at and edition.approved_by_id
-            and edition.approved_by_id != edition.submitted_by_id and intact(edition)
-            and (settings.APP_ENV == "test" or not edition.label.startswith("TEST-"))):
+            and edition.approved_by_id != edition.submitted_by_id and intact(edition)):
         return edition
     return None
 
@@ -122,6 +136,8 @@ def verify(edition, query):
             concerns.append(f"{region} 存在跨版或重叠文本，请按事实时点及过渡条款逐一核实。")
         elif rows[0]["effective"] > start or (rows[0]["expires"] and rows[0]["expires"] <= end):
             concerns.append(f"{region} 的文本未覆盖完整时段。")
+    if any("test_source_sha256" in r for r in relevant):
+        concerns.append("公开原页仅作离线核对，未获专业审核，不可用作办案依据。")
     if any(r["transition"] for r in relevant):
         concerns.append("涉及过渡条款，须人工核对其适用范围。")
     if any(r["translation"] for r in relevant):
@@ -129,12 +145,23 @@ def verify(edition, query):
     originals = [r for r in relevant if not r["translation"]]
     if query["version"] and not any(r["version"] == query["version"] for r in originals):
         concerns.append("指定版本与该时段的获准原文不一致。")
-    quote_matches = bool(query["quote"]) and any(query["quote"] in r["text"] and (
-        not query["version"] or r["version"] == query["version"]) for r in originals)
-    if query["quote"] and not quote_matches:
+    # 位置只属于指定版本的原文。多处命中也显示上下文，但不替审核人选定位置。
+    quote = query["quote"]
+    locations = []
+    if quote:
+        for index, row in enumerate(relevant):
+            if row["translation"] or (query["version"] and row["version"] != query["version"]):
+                continue
+            start_at = row["text"].find(quote)
+            if start_at >= 0:
+                locations.append(dict(candidate=index, start=start_at, end=start_at + len(quote),
+                                      repeated=row["text"].find(quote, start_at + 1) >= 0))
+    if any(hit["repeated"] for hit in locations):
+        concerns.append("同一原文多处命中，请补足上下文后再次核对。")
+    if quote and not locations:
         concerns.append("指定引文未在相应原文中逐字找到。")
     return dict(status="pending" if concerns else "matched", concerns=concerns, candidates=relevant,
-                checked_quote=quote_matches and not concerns,
+                locations=locations, checked_quote=bool(locations) and not concerns,
                 next_step="请逐项核对适用前提、证据和例外。文字匹配不能证明观点成立。")
 
 
@@ -154,8 +181,12 @@ def analysis(matter, pages, query, expected):
             ))
     catalog = None
     if edition:
+        choices = {}
+        for row in edition.entries:
+            key = row["jurisdiction"], row["identifier"], row["locator"]
+            choices.setdefault(key, set()).add(row["kind"])
         catalog = dict(id=edition.pk, label=edition.label, through=edition.through.isoformat(),
                        approved_at=edition.approved_at.isoformat(),
-                       choices=sorted({(r["jurisdiction"], r["identifier"], r["locator"]) for r in edition.entries}))
+                       choices=list(choices), kinds=[sorted(kinds) for kinds in choices.values()])
     return dict(matter_type=matter.matter_type, issues=list(issues.values()), catalog=catalog,
                 verification=verify(edition, query) if edition and query else None)

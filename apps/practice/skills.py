@@ -8,9 +8,9 @@ from django.db import transaction
 from django.db.models import Q
 
 from apps.accounts.audit import record_audit
-from apps.practice import model_gateway as gateway
+from apps.practice import evidence_review, model_gateway as gateway
 from apps.practice.access import HIDDEN, matter_for_member
-from apps.practice.model_access import ModelAccess, active_actor, current_materials
+from apps.practice.model_access import ModelAccess, active_actor, current_materials, route
 from apps.practice.model_output import model_prompt
 from apps.practice.coverage import complete
 from apps.practice.models import (
@@ -24,7 +24,7 @@ from apps.practice.models import (
     SkillSuggestion,
 )
 
-SKILL_VERSION = "ai1-1"
+SKILL_VERSION = "r2-1"
 PROMPT_VERSION = "m3-prompt-2"
 PURPOSES = gateway.PURPOSES
 PURPOSE_LABELS = {
@@ -133,7 +133,8 @@ def capability_for(user) -> dict:
     for purpose in PURPOSES:
         policy = ensure_purpose(user.firm, purpose)
         enabled = backend in {"fixture", "ollama"} and policy.enabled and policy.retention in gateway.RETENTIONS
-        if backend == "ollama" and (not gateway.local_endpoint() or not gateway.local_name(setting.allowed_model or settings.OLLAMA_MODEL)):
+        selected = route(policy, setting)
+        if backend == "ollama" and (not gateway.local_endpoint() or not gateway.local_name(selected["name"])):
             enabled = False
         if backend == "off":
             reason = DISABLED_MODEL
@@ -149,6 +150,8 @@ def capability_for(user) -> dict:
                 "label": PURPOSE_LABELS[purpose],
                 "enabled": enabled,
                 "reason": reason,
+                "model": selected["name"] if backend == "ollama" else "",
+                "pinned": bool(selected["digest"]) and backend == "ollama",
                 "retention": retention_label(policy.retention),
             }
         )
@@ -172,6 +175,9 @@ def purpose_rows(user) -> list[dict]:
                 "label": PURPOSE_LABELS[purpose],
                 "enabled": policy.enabled,
                 "retention": retention_label(policy.retention),
+                "pinned_model": policy.pinned_model,
+                "pinned_digest": policy.pinned_digest,
+                "revision": policy.route_revision,
                 "retention_code": policy.retention if policy.retention in RETENTION_LABELS else ModelPurpose.SUGGESTION,
                 "runs": SkillRun.objects.filter(firm_id=user.firm_id, skill=purpose).count(),
             }
@@ -179,12 +185,16 @@ def purpose_rows(user) -> list[dict]:
     return rows
 
 
+@transaction.atomic
 def set_purpose(user, purpose: str, enabled: bool):
     if purpose not in (*PURPOSES, ModelPurpose.EMBEDDING):
         return False
-    policy = ensure_purpose(user.firm, purpose)
-    policy.enabled = enabled
-    policy.save(update_fields=["enabled"])
+    row = ensure_purpose(user.firm, purpose)
+    policy = ModelPurpose.objects.select_for_update().get(pk=row.pk)
+    if policy.enabled != enabled:
+        policy.enabled = enabled
+        policy.route_revision += 1
+        policy.save(update_fields=["enabled", "route_revision"])
     record_audit(user, "model.purpose", "调整模型用途")
     return True
 
@@ -199,20 +209,42 @@ def set_retention(user, purpose: str, retention: str) -> bool:
     return True
 
 
+@transaction.atomic
 def set_allowed_model(user, name: str) -> bool:
     cleaned = name.strip()
     if cleaned and not gateway.local_name(cleaned):
         return False
-    setting = ensure_model_setting(user.firm)
+    setting, _ = ModelSetting.objects.select_for_update().get_or_create(firm=user.firm)
+    if setting.allowed_model == cleaned:
+        return True
     setting.allowed_model = cleaned
-    setting.save(update_fields=["allowed_model"])
+    setting.route_revision += 1
+    setting.save(update_fields=["allowed_model", "route_revision"])
     record_audit(user, "model.allowed", "调整了允许的模型")
     return True
 
 
-def allowed_model_name(firm) -> str:
-    setting = ensure_model_setting(firm)
-    return setting.allowed_model or settings.OLLAMA_MODEL
+def set_route(user, purpose, name, digest, revision):
+    from apps.accounts.roles import ADMIN
+
+    if purpose not in PURPOSES or not user.groups.filter(name=ADMIN).exists():
+        return False
+    if name or digest:
+        if not gateway.confirm_local(name, digest):
+            return False
+    with transaction.atomic():
+        policy = ModelPurpose.objects.select_for_update().filter(firm=user.firm, purpose=purpose).first()
+        if (not policy or str(policy.route_revision) != revision or not active_actor(user, None)
+                or not user.groups.filter(name=ADMIN).exists()):
+            return False
+        if (policy.pinned_model, policy.pinned_digest) == (name, digest):
+            return True
+        policy.pinned_model, policy.pinned_digest = name, digest
+        policy.route_revision += 1
+        policy.save(update_fields=["pinned_model", "pinned_digest", "route_revision"])
+        summary = f"{PURPOSE_LABELS[purpose]}固定本地模型 {name} {digest}" if name else f"{PURPOSE_LABELS[purpose]}恢复默认模型"
+        record_audit(user, "model.route", summary, target_type="model_purpose", target_id=policy.pk)
+        return True
 
 
 def retention_label(value: str) -> str:
@@ -266,7 +298,7 @@ def run_skill(user, matter_id: int, payload: dict, *, session=None):
         reason = DISABLED_MODEL if backend == "off" else (DISABLED_PURPOSE if not policy.enabled else gateway.MANUAL)
         run = _save_run(user, matter, skill, backend, SkillRun.DISABLED, False, material, page_number, keep_links)
         return 200, "", _run_payload(run, [], reason)
-    access = ModelAccess(user, session, matter, policy, allowed_model_name(matter.firm))
+    access = ModelAccess(user, session, matter, policy, ensure_model_setting(matter.firm))
     pages, page_error = _pages_for(matter, material, page_number, skill)
     if page_error is not None:
         return page_error
@@ -280,7 +312,7 @@ def run_skill(user, matter_id: int, payload: dict, *, session=None):
             drafts = _fixture_drafts(skill, pages, claim, instruction)
         else:
             prompt = model_prompt(skill, [(p.page_number, p.text or "") for p in pages], claim, instruction)
-            request = gateway.ModelRequest(skill, "case", policy.retention, access.model, prompt)
+            request = gateway.ModelRequest(skill, "case", policy.retention, access.model, prompt, digest=access.digest)
             result = gateway.invoke(request, lambda: access.check_pages(pages))
             drafts, failed = _model_drafts(skill, pages, claim, instruction, result.text)
             if failed:
@@ -296,7 +328,8 @@ def run_skill(user, matter_id: int, payload: dict, *, session=None):
             access.check_pages(pages, lock=True)
             keep_links = access.retention == ModelPurpose.SUGGESTION
             status = SkillRun.UNAVAILABLE if failed else SkillRun.COMPLETED
-            run = _save_run(user, matter, skill, backend, status, simulated, material, page_number, keep_links)
+            run = _save_run(user, matter, skill, backend, status, simulated, material, page_number, keep_links,
+                            access=access if keep_links and not simulated else None)
             if failed:
                 return 200, "", _run_payload(run, [], reason)
             saved = [_store_suggestion(run, matter, item) for item in drafts] if keep_links else []
@@ -400,7 +433,7 @@ def classify_support(candidate: str, source: str, claim: str = "") -> str:
     if not subject or not (source or "").strip():
         return "insufficient"
     same_as_claim = bool((claim or "").strip()) and subject == claim.strip()
-    parts = [part.strip() for part in re.split(r"[且并]", subject) if part.strip()] if same_as_claim else []
+    parts = evidence_review.clauses(subject) if same_as_claim else []
     if len(parts) > 1:
         relations = [classify_support(part, source) for part in parts]
         if all(item == "support" for item in relations):
@@ -431,7 +464,7 @@ def states_settled_debt(text: str) -> bool:
 
 
 def unsupported_parts(claim: str, source: str) -> list[str]:
-    parts = [part.strip() for part in re.split(r"[且并]", claim or "") if part.strip()]
+    parts = evidence_review.clauses(claim or "")
     if len(parts) < 2:
         return []
     return [part for part in parts if classify_support(part, source) not in {"support", "partial"}]
@@ -553,6 +586,9 @@ def analyze_claim(page: MaterialPage, claim: str) -> dict:
     if missing:
         partial_unknown = f"{partial_unknown}。未得到支持的部分：{'、'.join(missing)}"
     if relation == "support":
+        review = evidence_review.inspect(claim, quote, text)
+        if review.hold:
+            return _refused(review.message, "evidence", page)
         return _item(
             page,
             claim,
@@ -718,6 +754,26 @@ def _model_drafts(skill, pages, claim, instruction, raw):
         if page is None:
             drafts.append(_refused(MISSING_QUOTE, kind, _cited_page(pages, item.get("page") or item.get("page_number"))))
             continue
+        if kind in {"fact", "event"} or (kind == "evidence" and supports is True):
+            statements = [candidate]
+            if kind == "evidence" and claim and claim != candidate:
+                statements.append(claim)
+            for statement in statements:
+                review = evidence_review.inspect(statement, quote, page.text)
+                if review.hold:
+                    break
+                if review.message:
+                    unknown = _join_unknown(unknown, review.message)
+            if review.hold:
+                # 已判为反证的事实保留原句和矛盾标记，采纳时先复查版本，再阻止写入。
+                if review.code == "negation" and kind == "fact" and relation == "contradict":
+                    unknown = _join_unknown(unknown, review.message)
+                else:
+                    reason = review.message
+                    if review.code in {"condition", "future"} and _asserts_completion(candidate, quote):
+                        reason = "引文仅有计划或条件，不能据此确认已履行。" + reason
+                    drafts.append(_refused(reason, kind, page))
+                    continue
         if kind in {"fact", "event"} and _asserts_completion(candidate, quote):
             drafts.append(_refused("引文仅有计划或条件，不能据此确认已履行，请人工核对", kind, page))
             continue
@@ -841,7 +897,7 @@ def _store_suggestion(run: SkillRun, matter, item: dict) -> SkillSuggestion:
     )
 
 
-def _save_run(user, matter, skill, backend, status, simulated, material, page_number, keep_links=True) -> SkillRun:
+def _save_run(user, matter, skill, backend, status, simulated, material, page_number, keep_links=True, *, access=None) -> SkillRun:
     return SkillRun.objects.create(
         firm_id=matter.firm_id,
         matter=matter if keep_links else None,
@@ -849,6 +905,7 @@ def _save_run(user, matter, skill, backend, status, simulated, material, page_nu
         skill=skill,
         skill_version=SKILL_VERSION,
         prompt_version=PROMPT_VERSION,
+        routed_model=access.model if access else "", routed_digest=access.digest if access else "",
         backend=backend,
         status=status,
         simulated=simulated,
@@ -1618,6 +1675,10 @@ def _block_accept(suggestion) -> str | None:
     quote = suggestion.support_quote or ""
     stored_currency = _currency_token(suggestion.currency)
     if text:
+        if suggestion.kind in {"fact", "event"}:
+            review = evidence_review.inspect(suggestion.candidate, quote, text)
+            if review.hold:
+                return review.message
         txn = _transaction_for_quote(text, quote)
         if txn is not None and txn.get("currency_conflict"):
             return CURRENCY_DECLARED

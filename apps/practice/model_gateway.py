@@ -34,6 +34,7 @@ class ModelRequest:
     model: str
     prompt: str = field(repr=False)
     operation: str = "generate"
+    digest: str = ""
 
 
 @dataclass(frozen=True)
@@ -78,6 +79,10 @@ def local_name(name):
             and "cloud" not in name.lower())
 
 
+def valid_digest(value):
+    return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) is not None
+
+
 def _safe_prompt(text):
     if not isinstance(text, str) or not text.strip() or "\x00" in text:
         return False
@@ -97,6 +102,7 @@ def allowed(request):
         return False
     return (request.operation == "generate" and request.purpose in PURPOSES
             and request.retention in RETENTIONS and local_name(request.model)
+            and (request.digest == "" or valid_digest(request.digest))
             and local_endpoint() is not None and _safe_prompt(request.prompt))
 
 
@@ -138,14 +144,47 @@ def _has_local_weights(info):
             and isinstance(info.get("capabilities"), list) and "completion" in info["capabilities"])
 
 
+def inventory(*, generation_only=False):
+    """仅读取本地服务清单。下载、转发及远程别名不属于此操作。"""
+    endpoint = local_endpoint()
+    if not endpoint:
+        return {}
+    rows = _request(endpoint, "/api/tags").get("models")
+    if not isinstance(rows, list):
+        return {}
+    found = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            return {}
+        name, digest = row.get("name"), row.get("digest")
+        if (not local_name(name) or not valid_digest(digest) or ":" not in name
+                or row.get("remote_host") or row.get("remote_model")):
+            continue
+        if name in found:
+            return {}
+        found[name] = digest
+    if generation_only:
+        return {name: value for name, value in found.items()
+                if _has_local_weights(_request(endpoint, "/api/show", {"model": name}))}
+    return found
+
+
+def confirm_local(name, digest):
+    """管理员保存前检查完整标签、权重类型和清单摘要。"""
+    if not local_name(name) or not valid_digest(digest) or inventory().get(name) != digest:
+        return False
+    return _has_local_weights(_request(local_endpoint(), "/api/show", {"model": name}))
+
+
 def _tokens(payload, key):
     value = payload.get(key)
     return value if type(value) is int and value >= 0 else None
 
 
 class LocalModel:
-    def __init__(self, recheck: Callable[[], None]):
+    def __init__(self, recheck: Callable[[], None], digest=""):
         self.recheck = recheck
+        self.digest = digest
         self.tokens = (None, None)
 
     def generate(self, prompt, model_name, *, skill):
@@ -153,7 +192,7 @@ class LocalModel:
         if not endpoint or not local_name(model_name):
             return None
         info = _request(endpoint, "/api/show", {"model": model_name})
-        if not _has_local_weights(info):
+        if not _has_local_weights(info) or (self.digest and inventory().get(model_name) != self.digest):
             return None
         body = {
             "model": model_name, "prompt": prompt, "stream": False, "think": False,
@@ -162,6 +201,8 @@ class LocalModel:
         }
         self.recheck()
         payload = _request(endpoint, "/api/generate", body, timeout=60)
+        if self.digest and (payload.get("model") != model_name or inventory().get(model_name) != self.digest):
+            return None
         self.tokens = (_tokens(payload, "prompt_eval_count"), _tokens(payload, "eval_count"))
         text = payload.get("response")
         if (payload.get("done") is not True or payload.get("done_reason") != "stop"
@@ -178,7 +219,7 @@ def invoke(request: ModelRequest, recheck: Callable[[], None]) -> ModelResult:
     """发送和交付前都重新验证。空串为无效回答，None 为不可用，均不回退到其他模型。"""
     if not allowed(request):
         return ModelResult("blocked")
-    provider = LocalModel(recheck)
+    provider = LocalModel(recheck, request.digest)
     recheck()
     try:
         text = provider.generate(request.prompt, request.model, skill=request.purpose)

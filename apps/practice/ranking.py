@@ -75,7 +75,11 @@ def exact_match(pattern, text, source, offset, length):
     return False
 
 
-def rank(query, chunks, mode, vectors, limit):
+def _scores(query, chunks, mode, vectors):
+    # 保留连续称谓和编号，不把“有限公司”等共有的双字片段当作同一主体。
+    terms = [part for part in re.split("|".join((*TOPICS, r"项目|是否|已经|情况|数量|时间|日期|[，,？?：:]|\s+")),
+                                        unicodedata.normalize("NFKC", query).casefold()) if len(part) >= 2]
+    names = [exact_pattern(term) for term in terms]
     needle = normalize(query)
     pattern = exact_pattern(needle)
     words = grams(needle)
@@ -88,50 +92,79 @@ def rank(query, chunks, mode, vectors, limit):
         exact = exact_match(pattern, text, source, offset, len(raw))
         shared = words & grams(text)
         lexical = len(shared) / max(len(words), 1)
-        semantic = math.sumprod(vectors[0], vectors[i + 1]) if vectors is not None else 0
+        semantic = math.sumprod(vectors[0], vectors[i + 1]) if vectors and vectors[i + 1] is not None else 0
+        named = bool(names) and all(exact_match(p, text, source, offset, len(raw)) for p in names)
         topic = bool(fields & topics(text))
         anchored = bool(anchors & shared)
         alternative = topic and (anchored or not anchors)
         if mode == "exact":
             score = float(exact)
         elif mode == "keyword":
-            score = float(exact) + lexical
+            score = float(exact) + lexical + int(named)
         elif mode == "vector":
             score = semantic if semantic >= .45 else 0
         else:
             # 在全部片段中独立找同主题异措辞，不能只重排向量前几名。
             score = (2 * int(exact) + lexical + (semantic if semantic >= .45 else 0)
-                     + 1.5 * int(alternative) + .3 * int(anchored))
-            if not exact and not alternative and lexical < .34 and semantic < .45:
+                     + 1.5 * int(alternative) + .3 * int(anchored) + 2 * int(named))
+            if not exact and not named and not alternative and lexical < .34 and semantic < .45:
                 score = 0
             if TEMPLATE.search(text):
                 score *= .12
         if score > 0:
             caution = bool(NEGATIVE.search(text))
             priority = caution and (alternative or exact or lexical >= .5) and not TEMPLATE.search(text)
-            scores.append((score, priority, caution, i))
+            scores.append((score, priority, caution, i, named or exact))
     scores.sort(key=lambda row: -row[0])
-    if mode == "hybrid" and limit >= 2:
+    if mode == "hybrid" and scores:
+        pool = [r for r in scores if not scores[0][4] or r[4]]
         # 为另一类措辞留出位置。否定提示不等同于反驳，仍须人工判断。
         if scores and scores[0][1]:
-            alternate = next((r for r in scores if not r[2] and not TEMPLATE.search(chunks[r[3]][2])), None)
+            alternate = next((r for r in pool if not r[2] and not TEMPLATE.search(chunks[r[3]][2])), None)
         else:
-            alternate = next((r for r in scores if r[1]), None)
+            alternate = next((r for r in pool if r[1]), None)
         if alternate:
             scores.remove(alternate)
             scores.insert(1, alternate)
+    return scores
+
+
+def shortlist(query, chunks, budget):
+    """同文只嵌入一次。大卷预留四分之一名额，均匀补取未命中的段落。"""
+    unique = list(dict.fromkeys(raw for _, _, raw in chunks))
+    if len(unique) <= budget:
+        return unique
+    chosen = {}
+    for _, _, _, i, _ in _scores(query, chunks, "hybrid", None):
+        chosen[chunks[i][2]] = None
+        if len(chosen) >= budget - budget // 4:
+            break
+    rest = [raw for raw in unique if raw not in chosen]
+    count = budget - len(chosen)
+    return list(chosen) + [rest[round(i * (len(rest) - 1) / max(count - 1, 1))] for i in range(count)]
+
+
+def rank(query, chunks, mode, vectors, limit):
     found = []
-    seen = set()
-    for _, _, caution, i in scores:
+    seen = {}
+    by_text = {}
+    for _, _, caution, i, _ in _scores(query, chunks, mode, vectors):
         source, offset, raw = chunks[i]
-        identity = (source.key, source.page, caution if mode == "hybrid" else None)
-        if identity in seen:
+        if mode == "hybrid" and raw in by_text:
+            by_text[raw].setdefault("duplicates", []).append(dict(
+                id=source.key, version=source.version, page=source.page, offset=offset,
+            ))
             continue
-        seen.add(identity)
+        if len(found) >= limit:
+            continue
+        identity = (source.key, source.version, source.page, caution if mode == "hybrid" else None)
+        prior = seen.setdefault(identity, [])
+        if prior and (mode != "hybrid" or any(abs(offset - old) < WINDOW for old in prior)):
+            continue
+        prior.append(offset)
         found.append({
             "id": source.key, "version": source.version, "page": source.page, "name": source.name,
             "offset": offset, "quote": raw, "caution": caution, "template": bool(TEMPLATE.search(raw)),
         })
-        if len(found) == limit:
-            break
+        by_text[raw] = found[-1]
     return found

@@ -11,11 +11,16 @@ type Candidate = {
   unknown: string;
   next_step: string;
   occurred_on: string | null;
+  source_offset?: number;
+  observed?: { anchor: string; uncertain: boolean; fields: { kind: string; value: string }[] };
 };
 
 type Report = {
   sources: [number, number][];
   uncovered: [number, number][];
+  batches?: { name: string; count: number; unresolved: number; anchors: string[]; dates: string[];
+    sources: { material: number; version: number; page: number; start: number; end: number; cited: boolean }[];
+  }[];
   assessments: Record<number, string>;
   versions: Record<number, number>;
   issues: { id: number; title: string; evidence: {
@@ -23,6 +28,8 @@ type Report = {
   }[] }[];
   objections: { material: number; version: number; page: number; offset: number; quote: string;
     level: string; kind: string; question: string; impact: string; cited: string[] }[];
+  counterpoints?: { material: number; version: number; page: number; offset: number; quote: string;
+    scope: string; challenge: string; exception: string; check: string }[];
   limitation: string;
   decision: string;
   follow_up: string;
@@ -40,7 +47,7 @@ type Analysis = {
   simulated: boolean;
   steps: { name: string; status: string; attempts: number; reason: string }[];
   branches?: Record<string, Candidate[]>;
-  summary?: { pages: number; unresolved: number; counts: Record<string, number> };
+  summary?: { pages: number; unresolved: number; counts: Record<string, number>; positions?: string[] };
 };
 
 const names: Record<string, string> = {
@@ -49,7 +56,18 @@ const names: Record<string, string> = {
 };
 const scopes: Record<string, string> = { payment: "付款", quality: "质量", delivery: "交付", other: "其他" };
 
-function ProfessionalReview({ report }: { report: Report }) {
+const dispositions: Record<string, string> = { pending: "待核", retain: "保留分歧", supplement: "建议补证" };
+
+function ProfessionalReview({ report, positions, choose }: {
+  report: Report; positions?: string[]; choose?: (i: number, code: string) => void;
+}) {
+  function decision(i: number) {
+    if (!positions) return null;
+    return choose ? <label>核对意见 {i + 1} · <select className={button} value={positions[i]}
+      onChange={event => choose(i, event.target.value)}>
+      {Object.entries(dispositions).map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+    </select></label> : <p className="font-medium">核对意见 {i + 1} · {dispositions[positions[i]]}</p>;
+  }
   return <section aria-label="专业复核" className="mt-3 space-y-2 rounded border border-stone-300 bg-white p-3 break-words">
     <h4 className="font-semibold">第三层 · 争点、证据与风险</h4>
     <p>{report.limitation}</p>
@@ -68,7 +86,20 @@ function ProfessionalReview({ report }: { report: Report }) {
       <blockquote className="my-1 border-l-2 pl-2 whitespace-pre-wrap">{r.quote}</blockquote>
       {r.cited.length > 0 && <p>整句引文见{r.cited.map(role => names[role]).join("、")}</p>}
       <p>{r.impact}{r.question}</p>
+      {decision(i)}
     </article>)}
+    {report.counterpoints && <>
+      <h5 className="border-t pt-2 font-semibold">反方复核 · 供讨论的假设</h5>
+      <p>以下问题由核对清单触发。假设和例外均未核实，不计入案件事实。未选择的意见保留为待核。</p>
+      {!report.counterpoints.length && <p>本次未触发预设问题，请另查可能的反证。</p>}
+      {report.counterpoints.map((item, i) => <article key={i} className="space-y-1 rounded bg-stone-50 p-2">
+        <p>材料 {item.material} 第 {item.version} 版 第 {item.page} 页 · 第 {item.offset + 1} 字起</p>
+        <blockquote className="border-l-2 pl-2 whitespace-pre-wrap">{item.quote}</blockquote>
+        <p className="font-medium">{item.scope}，{item.challenge}</p>
+        <p>{item.exception}</p><p>{item.check}</p>
+        {decision(report.objections.length + i)}
+      </article>)}
+    </>}
     <h5 className="border-t pt-2 font-semibold">结论边界与后续任务</h5>
     <p>可定位原文和已登记的证据关系。事实真伪、适用法律及责任仍待判断。</p>
     <p>{report.decision}</p>
@@ -87,6 +118,12 @@ export function JointAnalysis({ base, token, matterId, materialId, page }: {
   const [run, setRun] = useState<Analysis | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(true);
+  const [draft, setDraft] = useState<{ key: string; values: string[] }>();
+  const key = [matterId, run?.id, run?.revision].join("/");
+  const positions = run?.status === "review" && run.report
+    ? (draft?.key === key ? draft.values
+      : Array<string>(run.report.objections.length + (run.report.counterpoints?.length ?? 0)).fill("pending"))
+    : run?.summary?.positions;
   const sequence = useRef(0);
   const intent = useRef<{ id: string; focus: string } | null>(null);
   const timer = useRef<number | undefined>(undefined);
@@ -103,7 +140,7 @@ export function JointAnalysis({ base, token, matterId, materialId, page }: {
     }
     const body = action === "start"
       ? { action, mode, request_id: intent.current?.id, material_id: Number(materialId), page: Number(page) }
-      : { action, run_id: run?.id, revision: run?.revision };
+      : { action, run_id: run?.id, revision: run?.revision, ...(action === "review" ? { positions } : {}) };
     const result = await apiRequest(base, path, token, {
       ...(action ? { method: "POST", body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(12000),
@@ -127,6 +164,7 @@ export function JointAnalysis({ base, token, matterId, materialId, page }: {
 
   useEffect(() => {
     setRun(null);
+    setDraft(undefined);
     setBusy(true);
     intent.current = null;
     void sync();
@@ -157,7 +195,7 @@ export function JointAnalysis({ base, token, matterId, materialId, page }: {
       {!run && !error && <p className="mt-2 text-stone-600">选择材料和页码。多角色分析将分批整理时间线、独立回查原文，等你核对后再汇总。</p>}
       {run && <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1" role="status">
         {run.steps.map(step => <span key={step.name}>
-          {names[step.name] ?? step.name.replace("timeline_", "时间线批次 ")} · {states[step.status]}{step.attempts ? `（第 ${step.attempts} 次）` : ""}
+          {names[step.name] ?? step.name.replace("timeline_", "时间线批次 ").replace("fact_", "所选页事实分段 ")} · {states[step.status]}{step.attempts ? `（第 ${step.attempts} 次）` : ""}
           {step.reason && ` · ${step.reason}`}
         </span>)}
       </div>}
@@ -186,12 +224,29 @@ export function JointAnalysis({ base, token, matterId, materialId, page }: {
             材料 {id} 第 {run.report!.versions[id]} 版 第 {num} 页
           </p>)}
         </details>}
+        {run.report?.batches?.length ? <details className="mt-2">
+          <summary className="cursor-pointer">分批摘要 · 共 {run.report.batches.length} 批</summary>
+          <p className="mt-1 text-stone-600">仅整理引文中的日期和编号。未引用段落需另查，引用不等于核实。</p>
+          {run.report.batches.map((batch, i) => <article key={batch.name} className="mt-2 border-l-2 pl-3 break-words">
+            <h5 className="font-medium">第 {i + 1} 批 · {batch.count} 条时间线候选 · {batch.unresolved} 条待核提示</h5>
+            {batch.anchors.length > 0 && <p>编号或主体线索 · {batch.anchors.join("、")}</p>}
+            {batch.dates.length > 0 && <p>原句日期 · {batch.dates.join("、")}</p>}
+            {batch.sources.map(s => <p key={s.material + "/" + s.page + "/" + s.start}
+              className={s.cited ? "text-stone-600" : "text-amber-900"}>
+              材料 {s.material} 第 {s.version} 版 第 {s.page} 页 · 第 {s.start + 1}–{s.end} 字 · {s.cited ? "有引文" : "未引用，请回查"}
+            </p>)}
+          </article>)}
+        </details> : null}
         <div className="mt-3 grid gap-3 md:grid-cols-2">
           {Object.entries(run.branches).map(([name, rows]) => <div key={name}>
             <h4 className="font-medium">{run.report && (name === "fact_extract" ? "第一层 · " : "第二层 · ")}{names[name]}</h4>
             {rows.map((item, index) => <div key={index} className="mt-2 rounded border border-stone-200 bg-white p-3 break-words">
               {run.reading?.preference !== "quote_first" && <p>{item.occurred_on} {item.candidate}</p>}
-              <p className="mt-1 text-stone-600">材料 {item.material_id} · 第 {item.material_version} 版 · 第 {item.page_number} 页</p>
+              <p className="mt-1 text-stone-600">材料 {item.material_id} · 第 {item.material_version} 版 · 第 {item.page_number} 页
+                {item.source_offset !== undefined && <> · 第 {item.source_offset + 1} 字起</>}</p>
+              {item.observed?.anchor && <p>原句线索 · {item.observed.anchor}</p>}
+              {item.observed?.fields.map((field, i) => <p key={i}>{field.kind} · {field.value}</p>)}
+              {item.observed?.uncertain && <p className="text-amber-900">含条件、不确定措辞或模板，请回查上下文。</p>}
               <blockquote className="my-2 border-l-2 pl-2 whitespace-pre-wrap">{item.support_quote}</blockquote>
               {run.reading?.preference === "quote_first" && <p>{item.occurred_on} {item.candidate}</p>}
               {item.unknown && <p className="text-amber-900">待核：{item.unknown}</p>}
@@ -199,7 +254,10 @@ export function JointAnalysis({ base, token, matterId, materialId, page }: {
             </div>)}
           </div>)}
         </div>
-        {run.report && <ProfessionalReview report={run.report} />}
+        {run.report && <ProfessionalReview report={run.report} positions={positions}
+          choose={run.status === "review" && positions ? (index, code) => {
+            if (!busy) setDraft({ key, values: positions.map((value, i) => i === index ? code : value) });
+          } : undefined} />}
         {run.report && <button type="button" className={button + " mt-2"}
           onClick={() => window.dispatchEvent(new CustomEvent("law-review-inquiries", { detail: matterId }))}>
           重新阅卷并查看推演与追问</button>}

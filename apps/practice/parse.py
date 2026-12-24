@@ -11,7 +11,7 @@ from pypdf import PdfReader, PdfWriter
 from apps.practice.coverage import locate_tables
 from apps.practice.models import Deadline, MaterialPage, MaterialRecord, WorkTask
 
-PARSER_VERSION = "ai3-page-1"
+PARSER_VERSION = "ai3-page-3"
 MAX_PAGES = 5000
 PAGE_MARK = re.compile(r"第\s*(\d+)\s*页")
 DEADLINE_LINE = re.compile(r"期限|七日内|起算")
@@ -93,10 +93,18 @@ def _pdf_pages(data, previous):
     return pages
 
 
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("重复 OCR 字段")
+    return fields
+
+
 def _recognize(data, scans):
     python = Path(os.environ["LAW_OCR_PYTHON"])
     helper = Path(__file__).with_name("ocr_local.py")
     for page in scans:
+        page.inspection.pop("ocr", None)
         page.inspection["reason"] = "ocr_error"
     if not python.is_absolute() or not python.is_file():
         return
@@ -108,17 +116,22 @@ def _recognize(data, scans):
                 "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PATH", "LANG", "LD_LIBRARY_PATH",
             )},
         )
-        rows = json.loads(result.stdout)
+        if len(result.stdout) > 12_000_000:
+            return
+        rows = json.loads(result.stdout, object_pairs_hook=_unique_fields)
+        if not isinstance(rows, dict) or rows.keys() - {str(page.page_number) for page in scans}:
+            return
         for page in scans:
             item = rows.get(str(page.page_number))
-            if not item:
+            if not isinstance(item, dict) or item.keys() != {"text", "score"}:
                 continue
             text, score = item["text"], item["score"]
-            if not isinstance(text, str) or "\x00" in text or not 0 <= score <= 1:
+            if (not isinstance(text, str) or len(text) > 50000 or re.search(r"[\x00\ud800-\udfff\ufffd]", text)
+                    or type(score) not in (int, float) or not 0 <= score <= 1):
                 continue
             page.inspection.update(ocr=item, reason="unreadable" if not text.strip() else
                                    "low" if score < 0.9 else "ocr")
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError):
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
         return
 
 

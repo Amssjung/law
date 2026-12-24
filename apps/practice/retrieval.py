@@ -89,11 +89,12 @@ def retrieve(user, session, matter_id, payload):
         policies = ModelPurpose.objects.filter(
             firm_id=matter.firm_id, purpose=ModelPurpose.EMBEDDING, enabled=True, retention=ModelPurpose.METRICS,
         )
-        policy_id = None
+        policy_stamp = None
 
         def recheck():
             current = authorized()
-            if policy_id is not None and (settings.MODEL_BACKEND != "ollama" or not policies.filter(pk=policy_id).exists()):
+            if policy_stamp is not None and (settings.MODEL_BACKEND != "ollama" or
+                    policies.values_list("pk", "route_revision").first() != policy_stamp):
                 raise gateway.AccessChanged(403, "向量检索授权已变更")
             if snapshot(user, current, scope) != original:
                 raise gateway.AccessChanged(409, "可检索来源已变化，请重新检索")
@@ -102,20 +103,26 @@ def retrieve(user, session, matter_id, payload):
 
         vectors, notice = None, ""
         if chunks and mode in ("vector", "hybrid"):
-            if len(chunks) > gateway.EMBED_LIMIT:
+            if mode == "vector" and len(chunks) > gateway.EMBED_LIMIT:
                 notice = "片段超过本地向量处理上限"
-            elif settings.MODEL_BACKEND != "ollama" or not (policy_id := policies.values_list("pk", flat=True).first()):
+            elif settings.MODEL_BACKEND != "ollama" or not (policy_stamp := policies.values_list("pk", "route_revision").first()):
                 notice = "未启用本地向量检索"
             else:
-                vectors = gateway.embed([QUERY_PREFIX + query, *(row[2] for row in chunks)], recheck)
+                selected = ranking.shortlist(query, chunks, gateway.EMBED_LIMIT)
+                embedded = gateway.embed([QUERY_PREFIX + query, *selected], recheck)
+                if embedded and len(embedded) == len(selected) + 1:
+                    index = dict(zip(selected, embedded[1:], strict=True))
+                    vectors = [embedded[0], *(index.get(raw) for _, _, raw in chunks)]
+                    if any(v is None for v in vectors):
+                        notice = f"全量文字检索，仅对 {len(selected)} 个不同片段使用向量，可能遗漏其他同义表述"
                 SkillRun.objects.create(
                     firm=matter.firm, skill=ModelPurpose.EMBEDDING, backend="ollama",
                     status=SkillRun.COMPLETED if vectors else SkillRun.UNAVAILABLE,
-                    skill_version="ai5-1", prompt_version="embed-1",
+                    skill_version="r4-1", prompt_version="embed-1",
                 )
                 if not vectors:
                     notice = "本地向量模型不可用"
-            if notice and mode == "hybrid":
+            if notice and mode == "hybrid" and vectors is None:
                 notice += "，仅使用文字和主题线索"
         results = ranking.rank(query, chunks, mode, vectors, limit)
         with transaction.atomic():

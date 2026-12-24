@@ -40,6 +40,8 @@ class Session:
         self.bind(self.post("permissions", **m4.permission_body(record_version=self.version, **changes)))
 
     def post(self, endpoint, status=200, headers=None, **data):
+        if endpoint in ("notes", "utterances"):
+            data = {**self.params, **data}
         result = self.client.post(self.url + endpoint + "/", data, content_type="application/json",
                                   **(headers or self.lawyer))
         self.assertEqual(result.status_code, status, endpoint)
@@ -160,7 +162,7 @@ class HearingLookup(Session, TestCase):
         self.assertFalse(hearing_live.live_text_blob(self.hid))
         self.lawyer = self.host.host.auth("demo-lawyer")
         self.assertIsNone(self.state()["prompt"])
-        self.post("notes", body=QUERY)
+        self.post("notes", body=QUERY, epoch=self.state()["epoch"])
         hearing_live._expire(self.hid, self.params["epoch"])
         self.assertTrue(hearing_live.live_text_blob(self.hid))
         hearing_live._expire(self.hid, self.state()["epoch"])
@@ -257,8 +259,8 @@ class HearingBackup(Session, TransactionTestCase):
         self.search(forbidden[0])
         self.post("utterances", body=forbidden[1])
         self.assertTrue(hearing_live.live_text_blob(self.hid))
-        keep, _ = self.host.open_hearing(allow_retention=True)
-        saved = self.client.post(f"/api/v1/hearings/{keep}/notes/", {"body": "AI12-POSITIVE-CONTROL"},
+        keep, opened = self.host.open_hearing(allow_retention=True)
+        saved = self.client.post(f"/api/v1/hearings/{keep}/notes/", {**m4.live_fields(opened), "body": "AI12-POSITIVE-CONTROL"},
                                  content_type="application/json", **self.lawyer)
         self.assertEqual(saved.status_code, 200)
         forbidden += [hashlib.sha256(s.encode()).hexdigest() for s in forbidden]

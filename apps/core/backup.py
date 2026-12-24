@@ -14,14 +14,18 @@ from pathlib import Path
 
 import psycopg
 from django.conf import settings
+from django.contrib.sessions.models import Session
 from django.db import connection, connections, transaction
+from django.db.models import F
 from django.utils import timezone
 from psycopg import sql
 
-from apps.accounts.models import AuditEvent, Device, Team, TeamMembership, User
+from apps.accounts.models import AuditEvent, Device, DeviceSession, Team, TeamMembership, User
 from apps.practice.models import (
     AuthorizationScope,
     CaseCard,
+    Hearing,
+    HearingPermission,
     LegalEdition,
     DraftReview,
     InquiryEvent,
@@ -247,6 +251,16 @@ def _verify_staged_database(name: str, manifest: dict) -> None:
         for key, value in current.items():
             if key not in {"created_at", "database", "service_version"} and manifest.get(key) != value:
                 raise BackupError(f"恢复后的业务记录与备份不一致（{key}）")
+        # 只在校验通过的暂存库失效，切换失败时原库的登录和庭次不受影响。
+        with transaction.atomic(using=name):
+            DeviceSession.objects.using(name).filter(revoked_at=None).update(revoked_at=timezone.now())
+            Session.objects.using(name).all().delete()
+            pending = Hearing.objects.using(name).exclude(status=Hearing.CLOSED)
+            HearingPermission.objects.using(name).filter(hearing__in=pending).update(
+                record_version=F("record_version") + 1)
+            pending.filter(status=Hearing.LIVE).update(status=Hearing.RECESSED)
+            pending.update(permissions_confirmed=False, needs_reconfirm=True,
+                           record_version=F("record_version") + 1)
     finally:
         staged.close()
         del connections[name]

@@ -8,7 +8,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[2]
 FOLDERS = {"apps", "config", "contracts", "deploy", "desktop", "fixtures", "scripts", "static", "templates", "tests"}
-TOP = {".dockerignore", ".env.example", ".env.test.example", ".gitignore", ".python-version",
+TOP = {"README.md", ".dockerignore", ".env.example", ".env.test.example", ".gitignore", ".python-version",
        "manage.py", "pyproject.toml", "uv.lock", "compose.yaml", "compose.test.yaml"}
 EXT = set(".md .py .json .js .css .html .toml .ts .tsx .rs .lock .yaml .ps1 .example .txt .svg .png .ico .icns .sh .conf".split())
 
@@ -44,7 +44,10 @@ def freeze(folder):
             archive.writestr(name, data)
             files[name] = hashlib.sha256(data).hexdigest()
     for name in ("manage.py", "uv.lock", "desktop/package-lock.json", "desktop/src-tauri/Cargo.lock",
-                 "apps/practice/followups.py", "apps/practice/migrations/0025_ai11_draft_review.py"):
+                 "apps/practice/followups.py", "apps/practice/migrations/0025_ai11_draft_review.py",
+                 "apps/practice/migrations/0026_r3_model_routes.py", "apps/practice/migrations/0027_r5_review.py",
+                 "apps/practice/amount_mentions.py", "tests/integration/test_r7_reliability.py",
+                 "apps/practice/payment_terms.py", "tests/integration/test_r8_terms.py"):
         if name not in files:
             raise ValueError(name)
     manifest = {"base": git("rev-parse", "HEAD").strip(), "files": files,

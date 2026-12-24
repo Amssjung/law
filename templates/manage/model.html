@@ -8,29 +8,64 @@
   <link rel="stylesheet" href="{% static 'manage/manage.css' %}">
 </head>
 <body>
-  <main class="panel wide">
+  <main class="panel wide model-policy">
     <p class="eyebrow">Web 管理端</p>
     <h1>模型用途</h1>
     {% include "manage/nav.html" %}
     <p class="note">当前后端：{{ model_backend }}。服务默认模型：{{ service_model }}。此页只配置允许的模型和留存限制，不展示模型输入或建议正文。“只保留建议”可以留下建议和它的案件、材料、页码，不留下模型输入。“只保留运行次数”只记律所、技能和次数，不保存案件、调用人、材料、页码和建议正文。</p>
     <form method="post" action="{% url 'manage-model-setting' %}">
       {% csrf_token %}
-      <label>允许的模型
+      <label>律所默认模型
         <input name="allowed_model" value="{{ allowed_model }}" maxlength="80" placeholder="留空则沿用服务默认模型">
       </label>
       <button type="submit">保存模型</button>
     </form>
+    <h2>按用途选择本地模型</h2>
+    <p class="note">已固定的用途优先使用指定版本。缺失、换版或服务中断时停止该次生成，须由管理员手动恢复默认。设置不会启用已停用的用途。模拟后端不调用这些模型。</p>
+    <p><a href="?local=1">读取本机模型清单</a> · 仅检查名称、摘要与能力，不下载权重。</p>
+    {% if inventory != None and not inventory %}
+      <p role="alert">未取得本地模型清单，请检查服务。已保存的配置保持不变。</p>
+    {% endif %}
     <table>
       <thead>
-        <tr><th>用途</th><th>状态</th><th>留存</th><th>运行次数</th><th></th></tr>
+        <tr><th>用途与模型</th><th>状态</th><th>留存</th><th>运行次数</th><th>操作</th></tr>
       </thead>
       <tbody>
         {% for row in purposes %}
           <tr>
-            <td>{{ row.label }}</td>
-            <td>{% if row.enabled %}启用{% else %}已停用{% endif %}</td>
-            <td>{{ row.retention }}</td>
-            <td>{{ row.runs }}</td>
+            <td>
+              {{ row.label }}
+              {% if row.purpose != "case_embedding" %}
+                {% if row.pinned_model or row.pinned_digest %}
+                  <p class="note">固定 · {{ row.pinned_model }}<br>摘要 {{ row.pinned_digest|slice:":12" }}</p>
+                  <form method="post" action="{% url 'manage-model-purpose' %}">
+                    {% csrf_token %}
+                    <input type="hidden" name="purpose" value="{{ row.purpose }}">
+                    <input type="hidden" name="revision" value="{{ row.revision }}">
+                    <button type="submit" class="secondary" name="action" value="inherit">恢复默认</button>
+                  </form>
+                {% else %}
+                  <p class="note">沿用默认</p>
+                {% endif %}
+                {% if inventory %}
+                  <form method="post" action="{% url 'manage-model-purpose' %}">
+                    {% csrf_token %}
+                    <input type="hidden" name="purpose" value="{{ row.purpose }}">
+                    <input type="hidden" name="revision" value="{{ row.revision }}">
+                    <select name="selection" aria-label="{{ row.label }}本地模型" required>
+                      <option value="">选择生成模型</option>
+                      {% for name, digest in inventory %}
+                        <option value="{{ name }}|{{ digest }}" title="{{ digest }}">{{ name }} · {{ digest|slice:":12" }}</option>
+                      {% endfor %}
+                    </select>
+                    <button type="submit" name="action" value="pin">固定此版本</button>
+                  </form>
+                {% endif %}
+              {% endif %}
+            </td>
+            <td data-label="状态">{% if row.enabled %}启用{% else %}已停用{% endif %}</td>
+            <td data-label="留存">{{ row.retention }}</td>
+            <td data-label="运行次数">{{ row.runs }}</td>
             <td>
               <form method="post" action="{% url 'manage-model-purpose' %}">
                 {% csrf_token %}
@@ -50,7 +85,7 @@
                 {% csrf_token %}
                 <input type="hidden" name="purpose" value="{{ row.purpose }}">
                 <input type="hidden" name="action" value="retain">
-                <select name="retention">
+                <select name="retention" aria-label="{{ row.label }}留存方式">
                   <option value="suggestion" {% if row.retention_code == "suggestion" %}selected{% endif %}>只保留建议，不保留模型输入</option>
                   <option value="metrics" {% if row.retention_code == "metrics" %}selected{% endif %}>只保留运行次数，不保留案件、调用人、材料和页码</option>
                 </select>

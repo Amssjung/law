@@ -2,7 +2,8 @@
 import re
 from decimal import Decimal
 
-from apps.practice import legal_sources, reading_rules
+from apps.practice import legal_sources, payment_terms
+from apps.practice.amount_mentions import amounts
 from apps.practice.ledger import normalize_serial
 from apps.practice.model_access import current_materials
 from apps.practice.models import DecisionRecord, FactStatement, MaterialPage
@@ -14,11 +15,6 @@ LEGAL = re.compile(r"《|第[零〇一二三四五六七八九十百千万\d]+�
 SPECULATION = re.compile(r"推测|猜测|假设|据说|资金紧张|周转困难|疑似")
 COMMON = "反对使用本稿。"
 STALE = "核算依据不完整或已变更，请重新核对原件、归属及交易后再核算。"
-
-
-def amount(match):
-    units = Decimal(match[1].replace(",", "").replace("，", "") + (match[2] or ""))
-    return units * (10000 if match[3] else 1), reading_rules.CURRENCY.get(match[4], match[4])
 
 
 def recompute(decision):
@@ -87,13 +83,23 @@ def recompute(decision):
 def limited_authority(value):
     compact = re.sub(r"[\s，。、；：,.!?！？]", "", value)
     return negotiation_only(value) or bool(re.search(
-        r"仅(?:限|可|能)?(?:协商|谈判|沟通|谈)|只(?:限|能|可)?(?:谈|协商)|可以谈(?:谈)?$|不得签|不(?:同意|允许|授权)签|无权签", compact))
+        r"仅(?:限|可|能|允许|同意|授权)?(?:协商|谈判|沟通|谈)|只(?:限|能|可|许)?(?:谈|协商)|可以谈(?:谈)?$|"
+        r"(?:不得|暂缓|拒绝|不可以|不同意|不允许|不授权|无权)(?:代表客户|代为|代)?签|"
+        r"(?:须|需|待|未经|另行|仅在).{0,32}(?:同意|确认|批准|授权).{0,12}签", compact))
 
 
 def periods(text):
     numbers = {c: str(i) for i, c in enumerate("零一二三四五六七八九十")}
     numbers["两"] = "2"
-    return {numbers.get(n, n) for n in re.findall(r"(?<!第)([一二两三四五六七八九十\d]+)\s*期", text)}
+
+    def normalize(n):
+        if re.fullmatch(r"[一二三四五六七八九]?十[一二三四五六七八九]?", n):
+            tens, ones = n.split("十")
+            return numbers.get(tens, "1") + numbers.get(ones, "0")
+        return numbers.get(n, n)
+
+    digits = r"一二两三四五六七八九十百零\d"
+    return {normalize(n) for n in re.findall(rf"(?<![第{digits}])([{digits}]+)\s*期", text)}
 
 
 def inspect_terms(decision, text, balance):
@@ -107,10 +113,9 @@ def inspect_terms(decision, text, balance):
     instructed_periods = periods(instruction)
     if instructed_periods and periods(text) != instructed_periods:
         errors.append("客户指示与正文的分期数不一致，请重新取得明确指示。")
-    instructed = {amount(m) for m in reading_rules.MONEY.finditer(instruction)}
-    proposed = {amount(m) for m in reading_rules.MONEY.finditer(text)}
-    if instructed and not instructed.issubset(proposed):
-        errors.append("客户指示载明的金额或币种与正文不符，请重新核对。")
+    problem = payment_terms.compare(instruction, text)
+    if problem:
+        errors.append(problem)
     if text != original:
         errors.append("与确认方案不一致。金额、分期、违约条款或其他正文变动须另行修订方案并重新授权。")
     if decision.lawyer_opinion.strip() and decision.lawyer_opinion.strip() in text:
@@ -122,13 +127,13 @@ def inspect_terms(decision, text, balance):
     if re.search(r"([，。！？；])\1+", text):
         warnings.append("请核对重复标点。修改正文后须重新送审。")
     for clause in re.split(r"[。；;\n]", text):
-        amounts = [amount(m) for m in reading_rules.MONEY.finditer(clause)]
+        values = amounts(clause)
         if BALANCE.search(clause):
-            if not balance or amounts != [balance]:
+            if not balance or values != [balance]:
                 errors.append("余额与当前核算不一致或依据不唯一，须核对付款后重算。")
-        elif amounts and not balance:
+        elif values and not balance:
             disputes.append("金额仅见于方案，未关联核算。请核对付款和让步范围，不得作为当前余额使用。")
-        elif amounts and balance and any(value != balance for value in amounts):
+        elif values and balance and any(value != balance for value in values):
             disputes.append("方案金额与核算不同。请分别核对和解让步、各期金额和已收款，不能互相替代。")
     return errors, warnings, list(dict.fromkeys(disputes))
 

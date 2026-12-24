@@ -10,11 +10,11 @@ from django.db.models import Q
 from django.utils import timezone
 
 from apps.accounts.audit import record_audit
-from apps.practice import model_gateway as gateway, skills, team_analysis as team
+from apps.practice import long_review, model_gateway as gateway, skills, team_analysis as team
 from apps.practice.access import HIDDEN, matter_for_member
 from apps.practice.coverage import complete
 from apps.practice.fulfillment import archive_locked
-from apps.practice.model_access import active_actor, current_materials
+from apps.practice.model_access import active_actor, current_materials, route
 from apps.practice.models import (
     AnalysisRun as Run, AnalysisStep as Step, MaterialPage, MaterialRecord,
     ModelPurpose, ModelSetting, PotentialMatter, SkillSuggestion,
@@ -58,14 +58,16 @@ def _snapshot(matter, focus, collaborative=False):
         raise Halt("案件已锁定或模型已停用，请人工核对")
     policies = list(ModelPurpose.objects.select_for_update().filter(
         firm=matter.firm, purpose__in=BRANCHES, enabled=True, retention=ModelPurpose.SUGGESTION,
-    ).order_by("pk").values_list("pk", flat=True))
+    ).order_by("pk"))
     if len(policies) != len(BRANCHES):
         raise Halt(DENIED)
     setting = ModelSetting.objects.select_for_update().filter(firm=matter.firm).first()
     if setting is None:
         raise Halt(STALE)
     model = setting.allowed_model or settings.OLLAMA_MODEL
-    if settings.MODEL_BACKEND == "ollama" and (not gateway.local_name(model) or not gateway.local_endpoint()):
+    routes = {policy.purpose: route(policy, setting) for policy in policies}
+    if settings.MODEL_BACKEND == "ollama" and (
+            not gateway.local_endpoint() or not all(gateway.local_name(r["name"]) for r in routes.values())):
         raise Halt(gateway.MANUAL)
     materials = list(current_materials(matter).select_for_update().order_by("pk"))
     pages = list(MaterialPage.objects.select_for_update().filter(material__in=materials)
@@ -76,11 +78,15 @@ def _snapshot(matter, focus, collaborative=False):
         raise Halt("指定来源页不可用，请核对版本和页码")
     snapshot = {
         "recipe": "facts_timeline_v2", "firm": matter.firm_id, "team": matter.team_id, "focus": focus,
-        "policies": policies, "backend": settings.MODEL_BACKEND, "model": model,
+        "policies": [policy.pk for policy in policies], "backend": settings.MODEL_BACKEND, "model": model,
         "skill_version": skills.SKILL_VERSION, "prompt_version": skills.PROMPT_VERSION,
         "materials": [[m.pk, m.version_number, m.sha256] for m in materials],
         "pages": [[p.pk, p.material_id, p.page_number, hashlib.sha256(p.text.encode()).hexdigest()] for p in pages],
     }
+    # 未设置分流的旧快照保持兼容。改配再恢复也会更新版本，使在途旧回执失效。
+    if settings.MODEL_BACKEND == "ollama" and (setting.route_revision or any(
+            r["revision"] or r["digest"] for r in routes.values())):
+        snapshot["routes"] = routes
     context = []
     if collaborative:
         plan, context = team.plan(matter, pages, focus, FACT_SCOPE)
@@ -96,23 +102,66 @@ def _stop(run, status, reason):
     run.steps.update(result=None)
 
 
-def _validate(run):
+def _handoff(run, positions):
+    """只在持有案件和轮次锁时调用。未交卷的并行角色不参与摘要，重领租约不影响其他分支。"""
+    done = list(run.steps.filter(status=Step.DONE).order_by("name").values_list("name", "attempts", "result"))
+    signature = team.digest([
+        "review_v1", run.pk, str(run.request_id), run.matter_id, run.requester_id, run.session_id,
+        run.revision, run.status, run.snapshot,
+        run.reviewed_at.isoformat() if run.reviewed_at else None, positions, done,
+    ])
+    return {"digest": signature, "positions": positions}
+
+
+def _validate(run, *, invalidate=True):
     if run.status not in (Run.ACTIVE, Run.REVIEW, Run.COMPLETE):
+        return None
+    if not invalidate and run.status != Run.COMPLETE:
         return None
     if run.status != Run.COMPLETE and run.expires_at <= timezone.now():
         _stop(run, Run.CANCELLED, "等待超时，请重新发起")
         return None
     matter = matter_for_member(run.requester, run.matter_id)
     if not matter or matter.status != PotentialMatter.FILED or not active_actor(run.requester, run.session):
-        _stop(run, Run.STALE, STALE)
+        if invalidate:
+            _stop(run, Run.STALE, STALE)
         return None
     try:
         collaborative = team.enabled(run.snapshot)
         current, pages, run.issue_context = _snapshot(matter, run.snapshot["focus"], collaborative)
-        if collaborative:
-            expected = {*team.roots(current), team.COMPARE, SUMMARY}
-            if set(run.steps.values_list("name", flat=True)) != expected:
+        expected = {*team.roots(current), team.COMPARE, SUMMARY} if collaborative else {*BRANCHES, SUMMARY}
+        if set(run.steps.values_list("name", flat=True)) != expected:
+            raise Halt(STALE)
+        if "handoff_version" in run.snapshot:
+            current["handoff_version"] = 1
+            if collaborative:
+                current["counter_version"] = team.counter_version()
+            if not run.handoff:
                 raise Halt(STALE)
+        if run.handoff:
+            if not isinstance(run.handoff, dict) or run.handoff != _handoff(run, run.handoff.get("positions")):
+                if run.status == Run.ACTIVE and run.steps.filter(status=Step.DONE, result__isnull=True).exists():
+                    _stop(run, Run.FAILED, "已交结果缺失，请重新发起")
+                    return None
+                raise Halt(STALE)
+        elif run.status != Run.COMPLETE and not (collaborative and run.snapshot.get("seal")):
+            # 旧版未封存的任务不能在升级后拼接。
+            raise Halt(STALE)
+        if collaborative:
+            if run.snapshot["recipe"] == team.LEGACY_RECIPE:
+                # 旧版已封存的整页结果仍按原摘要核验。未封存的批次不能跨版本接续。
+                if not run.snapshot.get("seal") or any(start for spans in current["spans"].values()
+                                                       for _, start, _ in spans):
+                    raise Halt(STALE)
+                current["recipe"] = team.LEGACY_RECIPE
+                for key in ("spans", "fact_steps", "checkpoints"):
+                    del current[key]
+            else:
+                # 逐批绑定已提交的候选和提取字段，重启时不能用损坏或被改写的旧片段继续汇总。
+                current["checkpoints"] = {
+                    name: team.digest(result) for name, result in run.steps.filter(
+                        name__in=current["spans"], status=Step.DONE).values_list("name", "result")
+                }
             if run.status in (Run.REVIEW, Run.COMPLETE) or run.reviewed_at:
                 if not _joined(run):
                     raise Halt(STALE)
@@ -120,7 +169,8 @@ def _validate(run):
     except (Halt, team.Halt):
         current = None
     if current != run.snapshot:
-        _stop(run, Run.STALE, STALE)
+        if invalidate:
+            _stop(run, Run.STALE, STALE)
         return None
     return pages
 
@@ -194,8 +244,13 @@ def analysis_request(user, session, matter_id, payload=None):
             snapshot, _, _ = _snapshot(matter, focus, collaborative)
         except (Halt, team.Halt) as exc:
             return 400, str(exc), None
+        snapshot["handoff_version"] = 1
+        if collaborative:
+            snapshot["counter_version"] = team.counter_version()
         run = Run.objects.create(matter=matter, requester=user, session=session, snapshot=snapshot,
                                  request_id=request_id, expires_at=timezone.now() + LIFETIME)
+        run.handoff = _handoff(run, [])
+        run.save(update_fields=["handoff"])
         roots = team.roots(snapshot) if collaborative else BRANCHES
         waiting = [team.COMPARE, SUMMARY] if collaborative else [SUMMARY]
         Step.objects.bulk_create([Step(run=run, name=name, status=Step.READY) for name in roots]
@@ -212,11 +267,16 @@ def analysis_request(user, session, matter_id, payload=None):
     _validate(run)
     if run.status == Run.STALE:
         return 409, STALE, None
+    positions = payload.get("positions", [])
+    if "positions" in payload and (action != "review" or not team.enabled(run.snapshot)
+                                   or not isinstance(positions, list)
+                                   or any(p not in ("pending", "retain", "supplement") for p in positions)):
+        return 400, "请逐项核对异议处理方式", None
     if action == "cancel" and run.status == Run.CANCELLED:
         return 200, "", {"run": _payload(run)}
     if action == "review" and run.reviewed_at and run.status in (Run.ACTIVE, Run.COMPLETE):
         reviewed_revision = run.revision - (2 if run.status == Run.COMPLETE else 1)
-        if payload["revision"] != reviewed_revision:
+        if payload["revision"] != reviewed_revision or positions != run.handoff.get("positions", []):
             return 409, CHANGED, None
         return 200, "", {"run": _payload(run)}
     if run.revision != payload["revision"] or run.status not in (Run.ACTIVE, Run.REVIEW):
@@ -227,9 +287,17 @@ def analysis_request(user, session, matter_id, payload=None):
     else:
         if run.status != Run.REVIEW or not _joined(run):
             return 409, CHANGED, None
+        if "positions" in payload:
+            report = run.steps.get(name=team.COMPARE).result
+            if len(positions) != len(report["objections"]) + len(report.get("counterpoints", [])):
+                return 400, "请逐项核对异议处理方式", None
         run.reviewed_at, run.status = timezone.now(), Run.ACTIVE
         run.revision += 1
-        run.save(update_fields=["reviewed_at", "status", "revision"])
+        run.snapshot["handoff_version"] = 1
+        if team.enabled(run.snapshot):
+            run.snapshot["counter_version"] = team.counter_version()
+        run.handoff = _handoff(run, positions)
+        run.save(update_fields=["reviewed_at", "status", "revision", "handoff", "snapshot"])
         run.steps.filter(name=SUMMARY, status=Step.WAITING).update(status=Step.READY)
         message = "已核对多角色候选与异议并请求汇总" if team.enabled(run.snapshot) else "已核对两路候选并请求汇总"
         record_audit(user, "analysis.review", message, target_type="analysis", target_id=run.pk)
@@ -306,10 +374,10 @@ def inputs(ticket):
     if not current:
         return None
     run, _, pages = current
-    if ticket.name == ModelPurpose.FACT:
+    if ticket.name in run.snapshot.get("spans", {}):
+        pages = long_review.portion(pages, run.snapshot["spans"][ticket.name])
+    elif ticket.name == ModelPurpose.FACT:
         pages = [p for p in pages if [p.material_id, p.page_number] == run.snapshot["focus"]]
-    elif ticket.name in run.snapshot.get("batches", {}):
-        pages = [p for p in pages if p.pk in run.snapshot["batches"][ticket.name]]
     return run.snapshot, pages
 
 
@@ -317,17 +385,23 @@ def _summary(run):
     # 只引用同轮已提交的结果，保留双方的待核意见，不能自动确认任何案件事实。
     results = _results(run)
     branches = team.branches(run.snapshot, results) if team.enabled(run.snapshot) else results
-    return {
+    summary = {
         "counts": {name: len(rows) for name, rows in branches.items()},
-        "unresolved": sum(bool(item["unknown"] or item["refusal"]) for rows in branches.values() for item in rows),
+        "unresolved": sum(bool(item["unknown"] or item["refusal"] or item.get("observed", {}).get("uncertain"))
+                          for rows in branches.values() for item in rows),
         "pages": len(run.snapshot["pages"]),
     }
+    if team.COMPARE in results:
+        report = results[team.COMPARE]
+        size = len(report["objections"]) + len(report.get("counterpoints", []))
+        summary["positions"] = run.handoff.get("positions") or ["pending"] * size
+    return summary
 
 
 def _checked_rows(run, name, pages, rows):
-    if name in run.snapshot.get("batches", {}):
-        pages = [p for p in pages if p.pk in run.snapshot["batches"][name]]
-        name = ModelPurpose.TIMELINE
+    if name in run.snapshot.get("spans", {}):
+        pages = long_review.portion(pages, run.snapshot["spans"][name])
+        name = ModelPurpose.TIMELINE if name in run.snapshot["batches"] else ModelPurpose.FACT
     if name not in BRANCHES or not isinstance(rows, list) or not 1 <= len(rows) <= 32:
         return False
     sources = {(p.material_id, p.page_number, p.material.version_number): p.text for p in pages}
@@ -388,6 +462,13 @@ def settle(ticket, rows=None, *, retry=False, failure=""):
         if not _checked_rows(run, step.name, pages, rows):
             _fail(run, step, "未取得完整候选，请人工核对")
             return False
+        if team.enabled(run.snapshot):
+            try:
+                rows = long_review.annotate(rows, pages, run.snapshot["spans"][step.name])
+            except ValueError:
+                _fail(run, step, "引文在本段无法唯一定位，请人工核对")
+                return False
+            run.snapshot["checkpoints"][step.name] = team.digest(rows)
         step.result = rows
     step.status, step.lease_until = Step.DONE, None
     step.save()
@@ -402,7 +483,8 @@ def settle(ticket, rows=None, *, retry=False, failure=""):
     elif team.enabled(run.snapshot) and set(_results(run)) == set(team.roots(run.snapshot)):
         run.steps.filter(name=team.COMPARE, status=Step.WAITING).update(status=Step.READY)
     run.revision += 1
-    run.save(update_fields=["status", "completed_at", "revision", "snapshot"])
+    run.handoff = _handoff(run, run.handoff.get("positions", []))
+    run.save(update_fields=["status", "completed_at", "revision", "snapshot", "handoff"])
     return True
 
 
@@ -413,7 +495,9 @@ def execute(ticket):
     snapshot, pages = work
     if ticket.name in (SUMMARY, team.CHECK, team.EVIDENCE, team.COMPARE):
         return settle(ticket)
-    purpose = ModelPurpose.TIMELINE if ticket.name in snapshot.get("batches", {}) else ticket.name
+    purpose = ticket.name
+    if ticket.name in snapshot.get("spans", {}):
+        purpose = ModelPurpose.TIMELINE if ticket.name in snapshot["batches"] else ModelPurpose.FACT
 
     def recheck():
         if not inputs(ticket):
@@ -429,7 +513,10 @@ def execute(ticket):
             prompt = skills.model_prompt(purpose, pairs)
             if purpose == ModelPurpose.FACT:
                 prompt = FACT_SCOPE + prompt
-        request = gateway.ModelRequest(purpose, "case", ModelPurpose.SUGGESTION, snapshot["model"], prompt)
+        selected = (snapshot["routes"][purpose] if "routes" in snapshot
+                    else {"name": snapshot["model"], "digest": ""})
+        request = gateway.ModelRequest(purpose, "case", ModelPurpose.SUGGESTION, selected["name"], prompt,
+                                       digest=selected["digest"])
         try:
             reply = gateway.invoke(request, recheck)
         except gateway.AccessChanged:

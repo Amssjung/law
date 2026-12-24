@@ -4,7 +4,7 @@ from django.conf import settings
 from apps.accounts.models import DeviceSession, User
 from apps.practice.access import HIDDEN, matter_for_member
 from apps.practice.coverage import complete
-from apps.practice.model_gateway import AccessChanged, RETENTIONS
+from apps.practice.model_gateway import AccessChanged, RETENTIONS, local_name, valid_digest
 from apps.practice.models import MaterialPage, MaterialRecord, ModelPurpose, ModelSetting, PotentialMatter
 
 
@@ -25,13 +25,25 @@ def active_actor(user, session):
     ).exists()
 
 
+def route(policy, setting):
+    """用途固定优先。受损配置必须停用，不能静默落回服务默认。"""
+    if policy.pinned_model or policy.pinned_digest:
+        valid = local_name(policy.pinned_model) and valid_digest(policy.pinned_digest)
+        return dict(name=policy.pinned_model if valid else "", digest=policy.pinned_digest,
+                    revision=policy.route_revision)
+    return dict(name=setting.allowed_model or settings.OLLAMA_MODEL, digest="",
+                revision=policy.route_revision, default_revision=setting.route_revision)
+
+
 class ModelAccess:
-    def __init__(self, user, session, matter, policy, model):
+    def __init__(self, user, session, matter, policy, setting):
         self.user = user
         self.session = session
         self.matter = matter
         self.policy = policy
-        self.model = model
+        self.route = route(policy, setting)
+        self.model = self.route["name"]
+        self.digest = self.route["digest"]
         self.retention = policy.retention
         self.backend = settings.MODEL_BACKEND
 
@@ -46,7 +58,7 @@ class ModelAccess:
             models = models.select_for_update()
         policy = policies.filter(pk=self.policy.pk, purpose=self.policy.purpose, firm=current.firm, enabled=True).first()
         setting = models.filter(firm=current.firm).first()
-        if (policy is None or setting is None or (setting.allowed_model or settings.OLLAMA_MODEL) != self.model
+        if (policy is None or setting is None or route(policy, setting) != self.route
                 or self.backend != settings.MODEL_BACKEND or policy.retention not in RETENTIONS):
             raise AccessChanged(403, "模型或用途授权已变更，请重新核对")
         if policy.retention == ModelPurpose.METRICS:

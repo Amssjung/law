@@ -96,7 +96,7 @@ class LegalTests(Setup, TestCase):
         first = self.activate()
         second = self.submit("TEST-new")
         self.action(second, status=400)
-        self.action(second, replaces=first.pk)
+        self.action(second, replaces=first.pk, replaces_digest=first.digest)
         self.verify(409)
         self.edition = second
         self.assertEqual(self.verify()["status"], "matched")
@@ -203,6 +203,7 @@ class RestoreTest(Setup, TransactionTestCase):
         with tempfile.TemporaryDirectory() as root, override_settings(BACKUP_ROOT=root):
             backup = create_backup("ai7")
             with isolated_restore(backup) as (db, _):
+                self.headers = self.host.auth("demo-assistant")
                 self.verify(503)
                 call_command("confirm_retrieval_review", reviewed_database=db.settings_dict["NAME"])
                 self.assertEqual(self.verify()["status"], "matched")

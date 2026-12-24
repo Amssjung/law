@@ -93,10 +93,17 @@ class RetrievalTests(Scenario, TestCase):
             replacement.pages.update(text="甲" * 596 + "80000元和8000.50元")
             self.assertFalse(self.search(query="8000", mode="exact")["results"])
             self.assertTrue(self.search(query="8000.50", mode="exact")["results"])
-            replacement.pages.update(text="甲" * 65000 + "云舟项目")
-            self.assertTrue(self.search(query="云舟项目")["results"])
-            self.search(503, mode="vector")
             embed.assert_not_called()
+            replacement.pages.update(text="甲" * 65000 + "云舟项目")
+            # R4 超长卷只在混合模式按去重后的预算尝试向量。返回残缺时必须退回全卷文字。
+            embed.return_value = [[1.0]]
+            result = self.search(query="云舟项目")
+            self.assertTrue(result["results"])
+            self.assertFalse(result["vector_used"])
+            self.assertIn("仅使用文字", result["notice"])
+            self.search(503, mode="vector")
+            embed.assert_called_once()
+            self.assertLessEqual(len(embed.call_args.args[0]), gateway.EMBED_LIMIT + 1)
 
     def test_vectors_only_metrics_and_explicit_fallback(self):
         self.assertTrue(self.client.login(username="demo-admin", password=PASSWORD))
@@ -192,6 +199,7 @@ class RecoveryTests(Scenario, TransactionTestCase):
             revoke()
             self.search(404)
             with isolated_restore(backup) as (db, folder):
+                self.headers = self.host.auth("demo-assistant")
                 self.search(503)
                 with self.assertRaises(CommandError):
                     call_command("confirm_retrieval_review", reviewed_database="wrong")

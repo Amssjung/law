@@ -8,6 +8,7 @@ from django.core.management import call_command
 from django.test import LiveServerTestCase, override_settings
 from playwright.sync_api import expect
 
+from apps.accounts.models import AuditEvent
 from apps.practice.analysis import process_analysis
 from apps.practice.models import ReviewMemory
 from tests.e2e.m3_desktop import database_call, desktop_window
@@ -29,6 +30,16 @@ class MemoryDesktop(LiveServerTestCase):
         self.assertEqual(upload.status_code, 201)
         call_command("run_worker", "--once")
         with desktop_window() as (page, _, _):
+            receipts = {"analysis": [], "memory": []}
+
+            def observe(response):
+                if response.request.method == "POST":
+                    for name in receipts:
+                        if response.url.endswith(f"/{name}/"):
+                            receipts[name].append(response.status)
+
+            page.on("response", observe)
+
             def button(name):
                 return page.get_by_role("button", name=name, exact=True)
 
@@ -74,6 +85,20 @@ class MemoryDesktop(LiveServerTestCase):
             joint.get_by_label("记忆项目").select_option("acceptance")
             button("记录本轮纠错").click()
             expect(joint).to_contain_text("已标记 1 轮，重复 0 次")
+            button("发起联合分析").click()
+            expect(button("取消分析")).to_be_visible()
+            work()
+            work()
+            expect(joint).to_contain_text("已标记 1 轮")
+            button("已核对两路候选，请汇总").click()
+            expect(joint).to_contain_text("联合分析 · 处理中")
+            work()
+            expect(joint).to_contain_text("本轮私人复验 · 未评价")
+            button("问题仍出现").click()
+            expect(joint).to_contain_text("本轮私人复验 · 问题仍出现")
+            button("清除评价").click()
+            expect(joint).to_contain_text("本轮私人复验 · 未评价")
+            print("后续轮次独立复验和清除评价通过")
             button("撤回").click()
             button("确认撤回").click()
             expect(joint.get_by_label("阅读与核对提示")).not_to_contain_text("已标记")
@@ -84,4 +109,8 @@ class MemoryDesktop(LiveServerTestCase):
             expect(joint.get_by_label("阅读与核对提示")).to_have_count(0)
             self.assertIn("已收到", quote.evaluate("e => e.parentElement.firstElementChild.textContent"))
             self.assertEqual(database_call(lambda: ReviewMemory.objects.filter(status="active").count()), 0)
+            print("桌面写入回执", receipts, flush=True)
+            self.assertEqual(receipts, {"analysis": [201, 200, 201, 200], "memory": [200] * 6})
+            for action, count in [("analysis.complete", 2), ("memory.assess", 2), ("memory.withdraw", 1)]:
+                self.assertEqual(database_call(lambda: AuditEvent.objects.filter(action=action).count()), count)
             print("原文前置、人工汇总、本人纠错、撤回与恢复默认顺序通过")

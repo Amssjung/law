@@ -13,7 +13,7 @@ type Capability = {
   simulated: boolean;
   label: string;
   allowed_model?: string;
-  purposes: { purpose: string; label: string; enabled: boolean; reason: string; retention?: string }[];
+  purposes: { purpose: string; label: string; enabled: boolean; reason: string; retention?: string; model?: string; pinned?: boolean }[];
 };
 
 type Suggestion = {
@@ -389,9 +389,12 @@ export function AgentPanel({ base, token, matterId, basisEpoch }: { base: string
         <h2 className="text-lg font-semibold">建议与决定</h2>
         {mode ? <p className="text-sm text-stone-600">{mode}</p> : null}
         {capability?.backend === "ollama" && capability.allowed_model ? (
-          <p className="text-sm text-stone-600">允许的模型：{capability.allowed_model}</p>
+          <p className="text-sm text-stone-600">默认模型：{capability.allowed_model}</p>
         ) : null}
       </div>
+      {capability?.purposes.filter((purpose) => purpose.enabled && purpose.pinned).map((purpose) => (
+        <p key={purpose.purpose} className="text-sm text-stone-600">{purpose.label} · 固定使用 {purpose.model}</p>
+      ))}
       {capability?.purposes.filter((purpose) => !purpose.enabled).map((purpose) => (
         <p key={purpose.purpose} className="text-sm text-stone-600">{purpose.label} · {purpose.reason}</p>
       ))}

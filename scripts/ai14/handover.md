@@ -48,10 +48,12 @@ function Invoke-LawRehearsal {
 }
 Invoke-LawRehearsal check
 Invoke-LawRehearsal makemigrations --check --dry-run
-Invoke-LawRehearsal test tests.unit tests.integration tests.e2e scripts.ai0.test_offline scripts.ai0.test_lab scripts.ai14.test_score scripts.ai14.test_source -v 2
+Invoke-LawRehearsal test tests.unit tests.integration tests.e2e scripts.ai0.test_offline scripts.ai0.test_lab scripts.ai14.test_score scripts.ai14.test_source scripts.ai14.test_reliability scripts.r1.test_benchmark -v 2
 ```
 
 同一测试库一次只跑一组。测试会建立临时库并应用迁移，在隔离副本验证备份、恢复和回退。不要手改数据推进验收。若从仓库根目录使用常规 [verify.ps1](../verify.ps1)，其默认流程还会同步依赖、执行 npm ci 和迁移测试库，须核对同目录 .env.test。包外测试配置只影响测试模式中的备份和恢复工具，未设置时使用原来的 .env.test。回退时解除环境变量并恢复原版本配置。
+
+恢复演练按 [R7](../r7/README.md) 核对。恢复前停止副本服务和工作进程，隔离网络。暂存库验证通过后撤销备份中的设备登录、清除管理端会话，未闭庭的许可须重核。先重放备份后的撤权、停用、删除、密码变更与版本变更，再按部署手册确认检索权限。重新登录后重新发起绑定旧登录的分析，禁止直接续批原候选。运行中的庭次恢复为休庭，核对版本并重新确认许可后方可复庭。
 
 ## 3. 复测真实模型、桌面及争用
 
@@ -85,9 +87,10 @@ Invoke-LawRehearsal test tests.e2e.ai14_load -v 2
 
 | 工作 | 核查和回退 |
 | --- | --- |
-| 初始化及升级 | 在新隔离环境按[部署步骤](../../deploy/README.md)建立空库、空材料卷和新管理员。核对数据库版本、迁移至 0025、服务与桌面兼容、凭据分离。演练备份切换失败后原服务仍可用 |
+| 初始化及升级 | 在新隔离环境按[部署步骤](../../deploy/README.md)建立空库、空材料卷和新管理员。核对数据库版本、迁移至 0027、[用途模型与手动恢复](../r3/README.md)、服务与桌面兼容、凭据分离。演练备份切换失败后原服务仍可用 |
 | 更换模型、提示词或技能 | 从 [网关](../../apps/practice/model_gateway.py)、[提示词](../../apps/practice/skills.py)、[输出检查](../../apps/practice/model_output.py)逐项追溯。只改变一个变量，冻结版本和用途，执行固定、长卷及拒绝用例。保留原权重摘要和配置，失败时停用该用途并恢复已核准版本 |
-| 法源和团队经验 | 用[虚构样例](../ai7/sample.json)演练替换、撤回和失效。参照[记忆审核](../ai9/README.md)核对独立审批、撤销及恢复后停用。禁止把样例当作正式法源，新增模板需审核及反例验证 |
+| 法源和团队经验 | 用[虚构样例](../ai7/sample.json)演练替换、撤回和失效。按 [R6](../r6/README.md) 核查批次差异、风险确认、错误引文拦截和旧目录停用。参照[记忆审核](../ai9/README.md)核对独立审批、撤销及恢复后停用。按 [R5](../r5/README.md) 抽查旧清单失效、反方原句、异议保留、本人复验和删除。禁止把样例当作正式法源，新增模板需审核及反例验证 |
+| 文书与付款 | 用 [R8 虚构交易](../r8/README.md)核对付款方向、同额多笔、条件和签约凭证。分别测试等值改写、方向颠倒和超限。旧表格须重新核对单位，阻断后确认没有生成可发送的文书 |
 | 恢复与回退 | 按运维手册停写、校验、恢复到空库和空卷。比对原件、人员、设备、审计、撤回卡、核销和队列。从独立变更记录重放备份后的撤权和删除。复核签字前持续隔离，禁止直接改标记或跳过人工确认 |
 | 监控与处置 | 检查健康状态、工作进程、队列超时、会话撤销、日志与备份状态。出现越权、禁留落盘、虚构依据或错误核销时立即暂停相关能力，保留脱敏证据，定位受影响版本并重验两案 |
 | 权限与许可 | 技术维护、业务阅卷、数据交付、模型分发与训练分别授权。禁止交接开发者账号、已有真实案卷或密钥。登记依赖、模型、运行时和法源各自的许可、责任人和更新渠道 |

@@ -470,6 +470,9 @@ class ModelPurpose(models.Model):
     purpose = models.CharField(max_length=32)
     enabled = models.BooleanField(default=True)
     retention = models.CharField(max_length=32, default=SUGGESTION)
+    pinned_model = models.CharField(max_length=80, blank=True, default="")
+    pinned_digest = models.CharField(max_length=64, blank=True, default="")
+    route_revision = models.PositiveIntegerField(default=0)
 
     class Meta:
         constraints = [
@@ -500,6 +503,8 @@ class SkillRun(models.Model):
     skill = models.CharField(max_length=32)
     skill_version = models.CharField(max_length=40, default="m3-1")
     prompt_version = models.CharField(max_length=40, default="m3-prompt-1")
+    routed_model = models.CharField(max_length=80, blank=True, default="")
+    routed_digest = models.CharField(max_length=64, blank=True, default="")
     backend = models.CharField(max_length=16)
     status = models.CharField(max_length=32)
     simulated = models.BooleanField(default=False)
@@ -709,6 +714,7 @@ class SigningReview(models.Model):
 class ModelSetting(models.Model):
     firm = models.OneToOneField(LawFirm, on_delete=models.PROTECT, related_name="model_setting")
     allowed_model = models.CharField(max_length=80, blank=True, default="")
+    route_revision = models.PositiveIntegerField(default=0)
 
 
 class Hearing(models.Model):
@@ -1084,6 +1090,7 @@ class AnalysisRun(models.Model):
     status = models.CharField(max_length=16, default=ACTIVE)
     revision = models.PositiveIntegerField(default=1)
     snapshot = models.JSONField()
+    handoff = models.JSONField(default=dict)
     reason = models.CharField(max_length=64, blank=True)
     created_at = models.DateTimeField(default=timezone.now)
     expires_at = models.DateTimeField()
@@ -1155,6 +1162,7 @@ class ReviewMemory(models.Model):
     author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
     scope = models.CharField(max_length=16)
     code = models.CharField(max_length=32)
+    template_digest = models.CharField(max_length=64, blank=True, default="")
     team = models.ForeignKey(Team, on_delete=models.PROTECT, null=True)
     matter = models.ForeignKey(PotentialMatter, on_delete=models.CASCADE, null=True)
     issue = models.ForeignKey(Issue, on_delete=models.CASCADE, null=True)
@@ -1179,11 +1187,14 @@ class ReviewMemory(models.Model):
 
 
 class ReviewMemoryUse(models.Model):
-    """仅跟踪展示过该版本的分析轮次，不复制原文。"""
+    """仅跟踪展示关联和本人的定类复验，不复制原文。"""
     memory = models.ForeignKey(ReviewMemory, on_delete=models.CASCADE, related_name="uses")
     revision = models.PositiveIntegerField()
     run = models.ForeignKey(AnalysisRun, on_delete=models.CASCADE)
     first_used_at = models.DateTimeField(default=timezone.now)
+    outcome = models.CharField(max_length=16, blank=True, default="")
+    outcome_revision = models.PositiveIntegerField(default=0)
+    assessed_at = models.DateTimeField(null=True)
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["memory", "revision", "run"], name="review_memory_use_once")]

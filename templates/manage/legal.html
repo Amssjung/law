@@ -8,7 +8,7 @@
   <link rel="stylesheet" href="{% static 'manage/manage.css' %}">
 </head>
 <body>
-<main class="panel wide">
+<main class="panel wide legal-library">
   <p class="eyebrow">所内资料维护</p>
   <h1>本地法源库</h1>
   {% include "manage/nav.html" %}
@@ -17,25 +17,69 @@
     <form method="post" enctype="multipart/form-data">
       {% csrf_token %}
       <input type="hidden" name="action" value="submit">
-      <label>完整法源包（UTF-8 JSON，最多 100 万字节）<input name="pack" type="file" accept=".json" required></label>
+      <label>完整法源包（UTF-8 JSON，最多 5000 条、800 万字节）<input name="pack" type="file" accept=".json" required></label>
       <button type="submit">提交复核</button>
     </form>
   {% endif %}
-  {% for edition in editions %}
+  {% if edition %}
+    <form method="get">
+      <label>查看批次
+        <select name="edition">
+          {% for item in history %}<option value="{{ item.pk }}"{% if item.pk == edition.pk %} selected{% endif %}>{{ item.label }} · {% if item.status == "active" %}已启用{% elif item.status == "pending" %}待复核{% else %}已撤回{% endif %}</option>{% endfor %}
+        </select>
+      </label>
+      <button type="submit" class="secondary">查看该批</button>
+    </form>
     <article>
       <h2>{{ edition.label }} · {% if edition.status == "active" %}已启用{% elif edition.status == "pending" %}待复核{% else %}已撤回{% endif %}</h2>
       <p>截止 {{ edition.through|date:"Y-m-d" }} · 共 {{ edition.entries|length }} 条 · 提交人 {{ edition.submitted_by }}
         {% if edition.approved_by %} · 审核人 {{ edition.approved_by }} · {{ edition.approved_at|date:"Y-m-d H:i" }}{% endif %}</p>
-      <details><summary>核对原文与版本</summary>
-        <p>{{ edition.digest }}</p>
-        {% for row in edition.entries %}
+      {% if damaged %}<p class="error">批次校验未通过，请暂停使用并核实备份。</p>{% endif %}
+      {% if diff %}
+        <p>与当前启用版相比　{% for name, count in diff.counts.items %}{{ name }} {{ count }} 条　{% endfor %}</p>
+        {% if diff.backwards %}<p class="error">本批覆盖截止日早于当前启用版。</p>{% endif %}
+        <p class="note">改号与换版本按移除和新增分列。请逐项核实新旧对应关系、历史覆盖和例外。</p>
+      {% endif %}
+      <form method="get">
+        <input type="hidden" name="edition" value="{{ edition.pk }}">
+        <label>资料类别 <select name="kind"><option value="">全部类别</option>
+          {% for name in kinds %}<option{% if kind == name %} selected{% endif %}>{{ name }}</option>{% endfor %}
+        </select></label>
+        {% if diff %}<label>变化类型 <select name="change"><option value="">全部变化</option>
+          {% for name in diff.counts %}<option{% if change_type == name %} selected{% endif %}>{{ name }}</option>{% endfor %}
+        </select></label>{% endif %}
+        <button type="submit" class="secondary">筛选条目</button>
+      </form>
+      <details{% if request.GET.page or kind or change_type %} open{% endif %}><summary>核对原文与版本 · 筛选结果 {{ page.paginator.count }} 条 · 第 {{ page.number }} / {{ page.paginator.num_pages }} 页</summary>
+        <p class="note">整包摘要 {{ edition.digest }}</p>
+        {% for item in page %}
+          {% with row=item.row %}
+          {% if item.change %}<strong>{{ item.change }}{% if item.change == "移除" %} · 以下为旧版，本批未收录{% endif %}</strong>{% endif %}
           <h3>{{ row.jurisdiction }} · {{ row.authority }} · {{ row.kind }} · {{ row.identifier }} · {{ row.locator }} · {{ row.version }}</h3>
           <p>{{ row.language }} · {% if row.translation %}译文{% else %}原文{% endif %} · 生效 {{ row.effective }} · 首个失效日 {{ row.expires|default:"未列明" }}</p>
           <p>来源 {{ row.source }} · 核验日 {{ row.verified_on }}</p>
-          <blockquote>{{ row.text|linebreaksbr }}</blockquote>
+          <blockquote>{{ row.text }}</blockquote>
           <p>适用前提　{{ row.conditions }}</p>
           <p>过渡条款　{{ row.transition|default:"未列明" }}</p>
-        {% endfor %}
+          {% if row.test_source_sha256 %}<p class="error">测试原页摘要 {{ row.test_source_sha256 }} · 不可作为办案依据</p>{% endif %}
+          {% if item.before %}
+            <h4>修改前的记录</h4>
+            {% with old=item.before %}
+              <p>{{ old.kind }} · {{ old.authority }} · 生效 {{ old.effective }} · 首个失效日 {{ old.expires|default:"未列明" }}</p>
+              <p>来源 {{ old.source }} · 核验日 {{ old.verified_on }}</p>
+              <blockquote>{{ old.text }}</blockquote>
+              <p>适用前提　{{ old.conditions }}</p><p>过渡条款　{{ old.transition|default:"未列明" }}</p>
+            {% endwith %}
+          {% endif %}
+          {% endwith %}
+        {% empty %}<p>当前筛选没有条目。</p>{% endfor %}
+        <form method="get">
+          <input type="hidden" name="edition" value="{{ edition.pk }}">
+          <input type="hidden" name="kind" value="{{ kind }}">
+          <input type="hidden" name="change" value="{{ change_type }}">
+          <label>页码 <input type="number" name="page" min="1" max="{{ page.paginator.num_pages }}" value="{{ page.number }}" required></label>
+          <button class="secondary" type="submit">跳转</button>
+        </form>
       </details>
       {% if edition.status != "retired" %}
         <form method="post">
@@ -44,7 +88,9 @@
           <input type="hidden" name="digest" value="{{ edition.digest }}">
           <input type="hidden" name="status" value="{{ edition.status }}">
           <input type="hidden" name="replaces" value="{{ current.pk|default:'0' }}">
-          {% if reviewer and edition.status == "pending" and edition.submitted_by_id != user.pk %}
+          <input type="hidden" name="replaces_digest" value="{{ current.digest|default:'' }}">
+          {% if reviewer and edition.status == "pending" and edition.submitted_by_id != user.pk and not damaged %}
+            {% if diff.risk %}<label><input type="checkbox" name="changes_verified" value="yes" required>已另行复核修改、移除条目和截止日变化，确认历史版本覆盖范围</label>{% endif %}
             <label><input type="checkbox" name="verified" value="yes" required>已核对权威原文、来源、日期、适用前提、过渡条款和整库替换范围</label>
             <button name="action" value="approve">批准并替换整库</button>
           {% endif %}
@@ -52,7 +98,7 @@
         </form>
       {% endif %}
     </article>
-  {% empty %}<p>尚未提交法源包。</p>{% endfor %}
+  {% else %}<p>尚未提交法源包。</p>{% endif %}
   <form method="post" action="{% url 'manage-logout' %}">{% csrf_token %}<button type="submit">退出登录</button></form>
 </main>
 </body>

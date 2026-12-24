@@ -14,7 +14,7 @@ class SourceCheck(unittest.TestCase):
         for name in (".env", ".env.test", "deploy/.env.prod", "deploy/certs/site.key", "logs/review.txt",
                      "var/private/case.pdf", "desktop/node_modules/data.json", "desktop/src-tauri/target/temp.rs"):
             self.assertFalse(selected(Path(name)), name)
-        for name in (".env.test.example", "desktop/.gitignore", "deploy/Dockerfile", "apps/practice/access.py"):
+        for name in ("README.md", ".env.test.example", "desktop/.gitignore", "deploy/Dockerfile", "apps/practice/access.py"):
             self.assertTrue(selected(Path(name)), name)
 
     def test_missing_extra_changed_and_duplicate_files_are_rejected(self):

@@ -12,7 +12,7 @@ from apps.accounts.audit import record_audit
 from apps.accounts.roles import ASSISTANT, LAWYER
 from apps.practice.access import HIDDEN, can_read_material, has_role, matter_for_member
 from apps.practice import hearing_search
-from apps.practice.hearing_live import append_live, epoch, forget_prompt, revoke_device, snapshot, wipe
+from apps.practice.hearing_live import append_live, epoch, forget_prompt, live_state, revoke_device, snapshot, wipe
 from apps.practice.model_access import active_actor, current_materials
 from apps.practice.model_gateway import AccessChanged
 from apps.practice.materials import enqueue_material, import_material
@@ -84,7 +84,7 @@ def hearing_payload(hearing: Hearing, user) -> dict:
         hearing.status == Hearing.LIVE and not _ready(hearing) and permission.allow_transfer
         and permission.allow_input and (permission.allow_temporary or retained)
     )
-    live = snapshot(hearing.id) if show_live else {}
+    live, generation = live_state(hearing.id) if show_live else ({}, None)
     if not hearing_search.still_current(hearing, live.get("prompt")):
         forget_prompt(hearing.pk, live["prompt"])
         live.update(prompt=None, queue=[])
@@ -99,7 +99,7 @@ def hearing_payload(hearing: Hearing, user) -> dict:
         "permissions_confirmed": hearing.permissions_confirmed and not hearing.needs_reconfirm,
         "needs_reconfirm": hearing.needs_reconfirm,
         "permission": permission_payload(permission),
-        "epoch": epoch(hearing.pk) if show_live else None,
+        "epoch": generation,
         "pack": [
             {
                 "id": item.id,
@@ -111,7 +111,7 @@ def hearing_payload(hearing: Hearing, user) -> dict:
             for item in hearing.pack_items.select_related("material").filter(
                 approved=True, material__in=current_materials(hearing.matter))
         ],
-        "prompt": live.get("prompt") if permission.allow_analysis and has_role(user, LAWYER) else None,
+        "prompt": hearing_search.public_prompt(live.get("prompt")) if permission.allow_analysis and has_role(user, LAWYER) else None,
         "queue": live.get("queue", []) if permission.allow_analysis and _can_work(user) else [],
         "utterances": live.get("utterances", []),
         "notes": live.get("notes", []),
@@ -333,10 +333,9 @@ def _validate_input(hearing, user, session, payload, *, lookup=False):
     if lookup and (hearing.status != Hearing.LIVE or _ready(hearing) or not permission.allow_transfer
                    or not permission.allow_input or not permission.allow_analysis):
         return 403, "本庭未获准进行发言检索", None
-    if lookup or "record_version" in payload or "epoch" in payload:
-        if (type(payload.get("record_version")) is not int or payload["record_version"] != hearing.record_version
-                or payload.get("epoch") != epoch(hearing.id)):
-            return 409, "庭次或许可已变化，请重新打开", None
+    if (type(payload.get("record_version")) is not int or payload["record_version"] != hearing.record_version
+            or payload.get("epoch") != epoch(hearing.id)):
+        return 409, "庭次或许可已变化，请重新打开", None
     if (not _text(payload.get("body")) or len(payload["body"]) > 2000
             or not isinstance(payload.get("speaker", ""), str) or len(payload.get("speaker", "")) > 80
             or re.search(r"[\x00\ud800-\udfff]", payload["body"] + payload.get("speaker", ""))):
@@ -374,7 +373,7 @@ def lookup(user, hearing_id, payload, session):
         return error
     if not has_role(user, LAWYER):
         return 403, "律师权限已变化", None
-    return 200, "", result
+    return 200, "", hearing_search.public_prompt(result)
 
 
 def _filing_allowed(hearing, permission):
@@ -424,7 +423,7 @@ def build_prompt(utterance: str, pages: list[dict]) -> dict:
         if signed:
             citations.append(signed["locator"])
         if draft and not signed:
-            detail += " 庭前材料包中的检验记录缺少签署版。"
+            detail += " 本次展示的片段缺少签署版，请查阅完整材料包。"
         queue = "核对检验记录是否有签署版，以及签收人是否获得收货授权"
     else:
         headline = "请对照已核准的庭前材料核对该发言。"
@@ -486,7 +485,7 @@ def receive_utterance(user, hearing_id: int, payload: dict, session):
     error = _validate_input(hearing, user, session, payload)
     if error:
         return error
-    expected = payload.get("epoch") or epoch(hearing_id)
+    expected = payload["epoch"]
     prompt = None
     if permission.allow_analysis:
         prompt, error = _review(hearing, user, session, body, expected)
@@ -526,7 +525,7 @@ def receive_note(user, hearing_id: int, payload: dict, session):
     error = _validate_input(hearing, user, session, payload)
     if error:
         return error
-    expected = payload.get("epoch") or epoch(hearing_id)
+    expected = payload["epoch"]
     if permission.allow_retention:
         _persist(hearing, HearingRecord.NOTE, body, user)
     record_audit(user, "hearing.note", "记录庭审手记", target_type="hearing", target_id=hearing.id)

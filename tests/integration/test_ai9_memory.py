@@ -247,6 +247,7 @@ class RestoreMemoryTests(Scenario, TransactionTestCase):
             backup = create_backup("ai9")
             ReviewMemory.objects.update(status="withdrawn")
             with isolated_restore(backup) as (db, _):
+                self.headers = self.host.auth("demo-assistant")
                 self.assertEqual(self.client.get(path, **self.headers).status_code, 503)
                 self.assertNotIn("reading", self.latest())
                 call_command("confirm_retrieval_review", reviewed_database=db.settings_dict["NAME"])

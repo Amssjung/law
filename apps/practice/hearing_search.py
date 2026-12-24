@@ -1,10 +1,14 @@
 """许可仅覆盖本庭材料包。检索只在当前请求内执行，不向模型、向量库或队列传递发言。"""
+import hashlib
+import json
 import re
+from collections import Counter
 from time import perf_counter
 
 from django.db.models import F
 
 from apps.practice import ranking
+from apps.practice.amount_mentions import separate_amounts
 from apps.practice.model_access import active_actor, current_materials
 from apps.practice.model_gateway import AccessChanged
 from apps.practice.models import MaterialPage
@@ -69,17 +73,44 @@ def relevant(query, text):
     return len(common) >= 2 or any(word in common for word in ("签收", "验收", "付款", "发票", "授权", "送达"))
 
 
+def candidates(source, expected, anchored):
+    # 单一编号的材料保留上下文。多个编号或批次不能互借同页的叙述。
+    if not expected:
+        compact = ranking.normalize(source.text) if anchored else ""
+        if not any(len(set(pattern.findall(compact))) > 1 for pattern in (IDENTIFIER, BATCH)):
+            for chunk in ranking.windows([source]):
+                yield chunk, ranking.normalize(chunk[2])
+            return
+    # 对带金额的问题按原文句界取证。宁可漏召回，也不能拿另一笔订单的金额补足。
+    if any(unit is None for _, unit in expected):
+        return
+    for clause in re.finditer(r"[^。！？；;\r\n]+[。！？；;]?", source.text):
+        raw = clause[0]
+        if len(raw) > ranking.WINDOW:
+            continue
+        masked, values = separate_amounts(raw)
+        compact = ranking.normalize(masked if expected else raw)
+        if any(len(set(pattern.findall(compact))) > 1 for pattern in (IDENTIFIER, BATCH)):
+            continue
+        if not expected or Counter(values) == expected:
+            yield (source, clause.start(), raw), compact
+
+
 def matches(query, pages):
     needle = ranking.normalize(query)
     if len(needle) < 2 or not re.search(r"[\w]", needle):
         return []
+    masked, values = separate_amounts(query)
+    expected = Counter(values)
+    guard = ranking.normalize(masked) if expected else needle
+    anchored = bool(IDENTIFIER.search(guard) or BATCH.search(guard))
     chunks = []
     locators = {}
     for page in pages:
         source = ranking.Source(page["material_id"], page["version"], page["page_number"], page["name"], page["text"])
         locators[source.key, source.page] = page["locator"]
-        for chunk in ranking.windows([source]):
-            if relevant(needle, ranking.normalize(chunk[2])):
+        for chunk, compact in candidates(source, expected, anchored):
+            if relevant(guard, compact):
                 chunks.append(chunk)
     terms = needle + ("检验记录" if "签收" in needle and "验收" in needle else "")
     hits = ranking.rank(terms, chunks, "keyword", None, len(chunks)) if chunks else []
@@ -92,6 +123,15 @@ def matches(query, pages):
     for row in hits:
         row["locator"] = locators[row["id"], row["page"]]
     return hits[:LIMIT]
+
+
+def pack_digest(pages):
+    data = json.dumps(pages, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
+def public_prompt(prompt):
+    return {k: v for k, v in prompt.items() if k != "_pack"} if prompt else None
 
 
 def review(hearing, user, session, query, builder):
@@ -114,7 +154,8 @@ def review(hearing, user, session, query, builder):
         raise AccessChanged(409, "材料包已变化，请重新核对")
     if not active_actor(user, session):
         raise AccessChanged(403, "庭审会话已失效")
-    return dict(**prompt, sources=hits, limited=limited, retrieval_ms=round((perf_counter() - started) * 1000, 2))
+    return dict(**prompt, sources=hits, limited=limited, _pack=pack_digest(pages),
+                retrieval_ms=round((perf_counter() - started) * 1000, 2))
 
 
 def still_current(hearing, prompt):
@@ -124,7 +165,7 @@ def still_current(hearing, prompt):
         pages, limited = read_pack(hearing)
     except AccessChanged:
         return False
-    if limited != prompt["limited"]:
+    if limited != prompt["limited"] or pack_digest(pages) != prompt.get("_pack"):
         return False
     current = {(page["material_id"], page["page_number"], page["version"]): page for page in pages}
     for row in prompt["sources"]:
