@@ -158,7 +158,8 @@ class LearningTests(TestCase):
         case.request(dict(data, run_revision=1), local=True, status=409)
         for revision, value in enumerate(("repeated", "helped", "")):
             result = case.request(dict(data, outcome=value, outcome_revision=revision), local=True)[0]
-            self.assertEqual(result["assessments"], [dict(run=later["id"], outcome=value, revision=revision + 1)])
+            self.assertEqual(result["assessments"], [dict(run=later["id"], run_revision=later["revision"],
+                                                          outcome=value, revision=revision + 1)])
             case.request(data, local=True, status=409)
         self.assertEqual(case.latest()["branches"], later["branches"])
         self.assertIsNone(ReviewMemoryUse.objects.get(run_id=later["id"]).assessed_at)

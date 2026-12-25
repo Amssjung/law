@@ -35,6 +35,8 @@ type Report = {
   follow_up: string;
 };
 
+type ReviewIndex = Record<"opposed" | "pending" | "retain" | "supplement", number[]>;
+
 type Analysis = {
   report?: Report;
   reading?: { preference: string | null; reminders: {
@@ -47,7 +49,7 @@ type Analysis = {
   simulated: boolean;
   steps: { name: string; status: string; attempts: number; reason: string }[];
   branches?: Record<string, Candidate[]>;
-  summary?: { pages: number; unresolved: number; counts: Record<string, number>; positions?: string[] };
+  summary?: { pages: number; unresolved: number; counts: Record<string, number>; positions?: string[]; review?: ReviewIndex };
 };
 
 const names: Record<string, string> = {
@@ -58,8 +60,34 @@ const scopes: Record<string, string> = { payment: "付款", quality: "质量", d
 
 const dispositions: Record<string, string> = { pending: "待核", retain: "保留分歧", supplement: "建议补证" };
 
-function ProfessionalReview({ report, positions, choose }: {
-  report: Report; positions?: string[]; choose?: (i: number, code: string) => void;
+function ReviewOverview({ report, index, prefix }: { report: Report; index: ReviewIndex; prefix: string }) {
+  function group(key: keyof ReviewIndex, label: string) {
+    const ids = index[key];
+    return <div className="flex flex-wrap items-center gap-1.5">
+      <span>{label} {ids.length} 项</span>
+      {ids.map(id => <button key={id} type="button" className="rounded border border-stone-300 bg-white px-2 py-1"
+        aria-label={label + "，查看核对意见 " + id} onClick={() => {
+          const target = document.getElementById(prefix + id);
+          target?.focus({ preventScroll: true });
+          target?.scrollIntoView({ block: "center" });
+        }}>#{id}</button>)}
+    </div>;
+  }
+  return <section aria-label="异议汇总" className="mt-3 space-y-2 rounded-lg border border-stone-300 bg-white p-3">
+    <h4 className="font-semibold">异议汇总 · 原文异议 {report.objections.length} 项 · 反方问题 {report.counterpoints?.length ?? 0} 项</h4>
+    {index.opposed.length > 0 && <div className="rounded bg-amber-50 p-2 text-amber-950">
+      {group("opposed", "反对直接采信")}
+      <p>主分析引文未覆盖这些原句。对应编号也保留在下方人工意见中。</p>
+    </div>}
+    {group("pending", dispositions.pending)}
+    {group("retain", dispositions.retain)}
+    {group("supplement", dispositions.supplement)}
+    <p className="text-stone-600">选择编号查看原句和处理意见。建议补证仍需人工跟进。</p>
+  </section>;
+}
+
+function ProfessionalReview({ report, positions, choose, prefix }: {
+  report: Report; positions?: string[]; choose?: (i: number, code: string) => void; prefix: string;
 }) {
   function decision(i: number) {
     if (!positions) return null;
@@ -80,7 +108,7 @@ function ProfessionalReview({ report, positions, choose }: {
     </article>)}
     <h5 className="border-t pt-2 font-semibold">独立复核与保留意见</h5>
     {!report.objections.length && <p>规则未发现明确差异，仍需人工查漏。</p>}
-    {report.objections.map((r, i) => <article key={i} className="rounded bg-amber-50 p-2 text-amber-950">
+    {report.objections.map((r, i) => <article key={i} id={prefix + (i + 1)} tabIndex={-1} className="rounded bg-amber-50 p-2 text-amber-950 focus:outline-2">
       <p className="font-medium">{r.level} · {r.kind}</p>
       <p>材料 {r.material} 第 {r.version} 版 第 {r.page} 页 · 第 {r.offset + 1} 字起</p>
       <blockquote className="my-1 border-l-2 pl-2 whitespace-pre-wrap">{r.quote}</blockquote>
@@ -92,7 +120,8 @@ function ProfessionalReview({ report, positions, choose }: {
       <h5 className="border-t pt-2 font-semibold">反方复核 · 供讨论的假设</h5>
       <p>以下问题由核对清单触发。假设和例外均未核实，不计入案件事实。未选择的意见保留为待核。</p>
       {!report.counterpoints.length && <p>本次未触发预设问题，请另查可能的反证。</p>}
-      {report.counterpoints.map((item, i) => <article key={i} className="space-y-1 rounded bg-stone-50 p-2">
+      {report.counterpoints.map((item, i) => <article key={i} id={prefix + (report.objections.length + i + 1)} tabIndex={-1}
+        className="space-y-1 rounded bg-stone-50 p-2 focus:outline-2">
         <p>材料 {item.material} 第 {item.version} 版 第 {item.page} 页 · 第 {item.offset + 1} 字起</p>
         <blockquote className="border-l-2 pl-2 whitespace-pre-wrap">{item.quote}</blockquote>
         <p className="font-medium">{item.scope}，{item.challenge}</p>
@@ -120,6 +149,7 @@ export function JointAnalysis({ base, token, matterId, materialId, page }: {
   const [busy, setBusy] = useState(true);
   const [draft, setDraft] = useState<{ key: string; values: string[] }>();
   const key = [matterId, run?.id, run?.revision].join("/");
+  const prefix = "review-" + matterId + "-" + run?.id + "-";
   const positions = run?.status === "review" && run.report
     ? (draft?.key === key ? draft.values
       : Array<string>(run.report.objections.length + (run.report.counterpoints?.length ?? 0)).fill("pending"))
@@ -208,8 +238,10 @@ export function JointAnalysis({ base, token, matterId, materialId, page }: {
         </span>)}
       </div>}
       {run?.reason && <p className="mt-2 text-amber-900">{run.reason}</p>}
+      {run?.status === "stale" && <p className="mt-2">请核对当前材料和页码，重新发起分析。新一轮将重读原页，需重新核对意见。</p>}
       {run?.summary && <p className="mt-3 font-medium">输入 {run.summary.pages} 页，事实候选 {run.summary.counts.fact_extract} 条，
         时间线候选 {run.summary.counts.timeline} 条，其中 {run.summary.unresolved} 条带待核提示。</p>}
+      {run?.report && run.summary?.review && <ReviewOverview report={run.report} index={run.summary.review} prefix={prefix} />}
       <ReviewMemory key={matterId} base={base} token={token} matterId={matterId}
         source={run?.status === "complete" ? run : undefined} />
       {run?.branches && <>
@@ -217,7 +249,7 @@ export function JointAnalysis({ base, token, matterId, materialId, page }: {
           {run.reading.preference && <p>私人阅读偏好 · {run.reading.preference === "quote_first" ? "原文在前" : "候选在前"}</p>}
           {run.reading.reminders.map((tip, i) => <p key={i}>
             {scopeNames[tip.scope]}{tip.issue && " · 争点 #" + tip.issue}
-            {tip.count && " · 已标记 " + tip.count + " 轮，重复 " + (tip.count - 1) + " 次"} · {tip.text}
+            {tip.count && " · 已标记 " + tip.count + " 轮"} · {tip.text}
           </p>)}
           <p className="text-xs text-teal-900">仅供核对，不作为事实或法律依据。</p>
         </aside>}
@@ -262,7 +294,7 @@ export function JointAnalysis({ base, token, matterId, materialId, page }: {
             </div>)}
           </div>)}
         </div>
-        {run.report && <ProfessionalReview report={run.report} positions={positions}
+        {run.report && <ProfessionalReview report={run.report} positions={positions} prefix={prefix}
           choose={run.status === "review" && positions ? (index, code) => {
             if (!busy) setDraft({ key, values: positions.map((value, i) => i === index ? code : value) });
           } : undefined} />}

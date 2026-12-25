@@ -107,9 +107,10 @@ def _stop(run, status, reason):
     run.steps.update(result=None)
 
 
-def _handoff(run, positions):
-    """只在持有案件和轮次锁时调用。未交卷的并行角色不参与摘要，重领租约不影响其他分支。"""
-    done = list(run.steps.filter(status=Step.DONE).order_by("name").values_list("name", "attempts", "result"))
+def _handoff(run, positions, done=None):
+    """在本案锁下核验已交卷的角色。重领租约不影响其他分支。"""
+    if done is None:
+        done = list(run.steps.filter(status=Step.DONE).order_by("name").values_list("name", "attempts", "result"))
     signature = team.digest([
         "review_v1", run.pk, str(run.request_id), run.matter_id, run.requester_id, run.session_id,
         run.revision, run.status, run.snapshot,
@@ -118,7 +119,7 @@ def _handoff(run, positions):
     return {"digest": signature, "positions": positions}
 
 
-def _validate(run, *, invalidate=True):
+def _validate(run, *, invalidate=True, history=None):
     if run.status not in (Run.ACTIVE, Run.REVIEW, Run.COMPLETE):
         return None
     if not invalidate and run.status != Run.COMPLETE:
@@ -133,10 +134,22 @@ def _validate(run, *, invalidate=True):
         return None
     try:
         collaborative = team.enabled(run.snapshot)
-        current, pages, run.issue_context = _snapshot(matter, run.snapshot["focus"], collaborative)
+        focus = run.snapshot["focus"]
+        if not invalidate and history is not None:
+            # 个人历史列表在本案锁下仅复用上一组相同输入。授权、交接、批次及人工意见仍逐轮验证。
+            key = team.digest([run.matter_id, run.requester_id, run.session_id, focus, collaborative])
+            if key not in history:
+                history.clear()
+                history[key] = _snapshot(matter, focus, collaborative)
+            base, pages, run.issue_context = history[key]
+            current = base.copy()  # 下方只替换顶层键，不能将某一轮的 seal 或 checkpoints 带入下一轮。
+        else:
+            current, pages, run.issue_context = _snapshot(matter, focus, collaborative)
         expected = {*team.roots(current), team.COMPARE, SUMMARY} if collaborative else {*BRANCHES, SUMMARY}
-        if set(run.steps.values_list("name", flat=True)) != expected:
+        steps = list(run.steps.order_by("name").values_list("name", "attempts", "result", "status"))
+        if {name for name, *_ in steps} != expected:
             raise Halt(STALE)
+        done = [(name, attempts, result) for name, attempts, result, status in steps if status == Step.DONE]
         if "handoff_version" in run.snapshot:
             current["handoff_version"] = 1
             if collaborative:
@@ -144,8 +157,8 @@ def _validate(run, *, invalidate=True):
             if not run.handoff:
                 raise Halt(STALE)
         if run.handoff:
-            if not isinstance(run.handoff, dict) or run.handoff != _handoff(run, run.handoff.get("positions")):
-                if run.status == Run.ACTIVE and run.steps.filter(status=Step.DONE, result__isnull=True).exists():
+            if not isinstance(run.handoff, dict) or run.handoff != _handoff(run, run.handoff.get("positions"), done):
+                if run.status == Run.ACTIVE and any(result is None for _, _, result in done):
                     _stop(run, Run.FAILED, "已交结果缺失，请重新发起")
                     return None
                 raise Halt(STALE)
@@ -164,13 +177,13 @@ def _validate(run, *, invalidate=True):
             else:
                 # 逐批绑定已提交的候选和提取字段，重启时不能用损坏或被改写的旧片段继续汇总。
                 current["checkpoints"] = {
-                    name: team.digest(result) for name, result in run.steps.filter(
-                        name__in=current["spans"], status=Step.DONE).values_list("name", "result")
+                    name: team.digest(result) for name, _, result in done if name in current["spans"]
                 }
             if run.status in (Run.REVIEW, Run.COMPLETE) or run.reviewed_at:
-                if not _joined(run):
+                results = {name: value for name, _, value in done if name != SUMMARY and value is not None}
+                if set(results) != expected - {SUMMARY}:
                     raise Halt(STALE)
-                current["seal"] = team.digest(_results(run))
+                current["seal"] = team.digest(results)
     except (Halt, team.Halt):
         current = None
     if current != run.snapshot:
@@ -408,7 +421,16 @@ def _summary(run):
     if team.COMPARE in results:
         report = results[team.COMPARE]
         size = len(report["objections"]) + len(report.get("counterpoints", []))
-        summary["positions"] = run.handoff.get("positions") or ["pending"] * size
+        positions = run.handoff.get("positions") or ["pending"] * size
+        summary["positions"] = positions
+        # 编号与专业复核区一致。原文反对意见独立列出，不能被人的处理选择覆盖。
+        summary["review"] = {
+            code: [i for i, choice in enumerate(positions, 1) if choice == code]
+            for code in ("pending", "retain", "supplement")
+        }
+        summary["review"]["opposed"] = [
+            i for i, item in enumerate(report["objections"], 1) if not item["cited"]
+        ]
     return summary
 
 

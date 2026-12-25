@@ -11,7 +11,7 @@
 1. [材料解析](./apps/practice/parse.py)保留页序，[覆盖检查](./apps/practice/coverage.py)标出缺页、扫描候选和单位不明的表格。
 2. [检索与分批阅卷](./scripts/r4/README.md)在当前案件内保留来源和进度。[证据核验](./apps/practice/evidence_review.py)回查候选引用的原句。
 3. [本案关系](./scripts/r9/README.md)单独保存本案的核对目标和律师勾选的付款线索。同一企业在另一案件中的角色不会自动沿用。
-4. [协同分析](./scripts/r5/README.md)核对上游版本、异议和人工采纳记录。[付款核对](./scripts/r8/README.md)逐笔比较指示与草稿，签约用途还要单独检查授权凭证。
+4. [协同分析](./scripts/r5/README.md)核对上游版本和人工意见。[异议汇总与个人复验](./scripts/r12/README.md)可跳回原句，并按本人明确评价追踪问题是否再次出现。[付款核对](./scripts/r8/README.md)逐笔比较指示与草稿，签约用途还要单独检查授权凭证。
 
 这些规则只识别部分明确表达。材料有歧义或关系复杂时，审核人须回到原件核实。
 

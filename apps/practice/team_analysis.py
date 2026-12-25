@@ -34,8 +34,9 @@ def counter_version():
 def issues(matter, pages):
     visible = {(p.material_id, p.page_number): p.material.version_number for p in pages}
     items = {i.pk: dict(id=i.pk, title=i.title, revision=i.record_version, evidence=[])
-             for i in Issue.objects.select_for_update().filter(matter=matter)}
-    for link in EvidenceLink.objects.select_for_update().filter(issue_id__in=items, status=EvidenceLink.RECORDED):
+             for i in Issue.objects.select_for_update().filter(matter=matter).order_by("pk")}
+    links = EvidenceLink.objects.select_for_update().filter(issue_id__in=items, status=EvidenceLink.RECORDED)
+    for link in links.order_by("pk"):
         version = visible.get((link.material_id, link.page_number))
         if version is not None:
             items[link.issue_id]["evidence"].append(dict(

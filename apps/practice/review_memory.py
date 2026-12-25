@@ -19,7 +19,7 @@ from apps.practice.retrieval import check_restore
 
 PREFERENCES = {"quote_first": "原文在前", "candidate_first": "候选在前（默认）"}
 CHECKS = {code: card["check"] for code, card in review_cards.CARDS.items()}
-OUTCOMES = ("helped", "repeated", "irrelevant", "")
+OUTCOMES = ("helped", "repeated", "not_repeated", "irrelevant", "")
 SHARED = ("team", "firm")
 PRIVATE = ("personal", "feedback")
 STALE = (409, "记录、来源或权限已变化，请刷新后再核对", None)
@@ -45,6 +45,15 @@ def _visible(user, matter):
     return query.filter(matter=None).filter(Q(scope="personal", author=user) | shares)
 
 
+def _current(run, verified, history=None):
+    # 缓存只在持有本案锁的同一次读取内共享，下一次请求仍需检查来源、交接与权限。
+    from apps.practice.analysis import _validate
+
+    if run.pk not in verified:
+        verified[run.pk] = bool(_validate(run, invalidate=False, history=history))
+    return verified[run.pk]
+
+
 def _valid(row, now, verified=None):
     if row.expires_at <= now or row.scope not in (*PRIVATE, *SHARED, "case"):
         return False
@@ -56,18 +65,11 @@ def _valid(row, now, verified=None):
         return (row.issue_id is not None and row.issue.matter_id == row.matter_id
                 and row.issue.record_version == row.issue_version)
     if row.scope == "feedback":
-        from apps.practice.analysis import _validate
-
         if (not row.source_id or row.source.matter_id != row.matter_id
                 or row.source.requester_id != row.author_id or row.source.status != AnalysisRun.COMPLETE
                 or row.source.revision != row.source_revision):
             return False
-        # 案件锁下只读复验，避免旧轮次未被重新打开时继续沿用过时反馈。
-        if verified is None:
-            verified = {}
-        if row.source_id not in verified:
-            verified[row.source_id] = bool(_validate(row.source, invalidate=False))
-        return verified[row.source_id]
+        return _current(row.source, {} if verified is None else verified)
     if row.scope in SHARED and row.status in ("pending", "active"):
         authors = User.objects.filter(pk=row.author_id, is_active=True, firm_id=row.firm_id)
         if row.scope == "firm":
@@ -108,28 +110,46 @@ def _actions(user, row, valid):
     return actions
 
 
+def _recurrence(entries):
+    # “有帮助”可以与问题仍出现并存，不能当作一次未复发。只计本条本版的明确答案。
+    counts = Counter(entry["outcome"] for entry in entries)
+    return dict(repeated=counts["repeated"], not_repeated=counts["not_repeated"],
+                answered=counts["repeated"] + counts["not_repeated"], helped=counts["helped"],
+                irrelevant=counts["irrelevant"], unrated=counts[""])
+
+
 def _view(user, matter):
     now = timezone.now()
     rows = list(_visible(user, matter).select_related("issue", "team", "source").order_by("-pk"))
-    applied, verified, assessments = {}, {}, {}
+    applied, verified = {}, {}
+    locked = matter and archive_locked(matter)
+    validity = {row.pk: _valid(row, now, verified) for row in rows}
+    feedback = {row.pk: row for row in rows if matter and not locked and row.scope == "feedback"
+                and row.author_id == user.pk and row.status == "active" and validity[row.pk]}
+    assessments = {key: [] for key in feedback}
     permitted = visible_matters(user).filter(status=PotentialMatter.FILED)
     uses = ReviewMemoryUse.objects.filter(memory__in=rows, run__matter__in=permitted, run__requester=user)
-    for use in uses.select_related("run", "memory").only(
-            "memory_id", "revision", "run_id", "first_used_at", "outcome", "outcome_revision",
-            "run__matter_id", "run__status", "run__created_at", "run__reviewed_at",
-            "memory__scope", "memory__author_id", "memory__revision", "memory__source_id", "memory__created_at",
-    ).order_by("run_id"):
+    if matter:
+        uses = uses.filter(run__matter=matter)
+    candidates = []
+    for use in uses.order_by("run_id"):
         applied.setdefault(use.memory_id, []).append([use.revision, use.run_id])
-        if (matter and use.memory.scope == "feedback" and use.memory.author_id == user.pk
-                and use.run.matter_id == matter.pk and use.revision == use.memory.revision
-                and _eligible(use.memory, use.run, use)):
-            assessments.setdefault(use.memory_id, []).append(dict(
-                run=use.run_id, outcome=use.outcome, revision=use.outcome_revision,
-            ))
-    locked = matter and archive_locked(matter)
+        row = feedback.get(use.memory_id)
+        if row and use.revision == row.revision and use.outcome in OUTCOMES:
+            candidates.append(use)
+    # 同一轮可展示多个提示，按轮取一次完整记录，只读复核后才展示评价或纳入统计。
+    if candidates:
+        history = {}
+        runs = AnalysisRun.objects.filter(matter=matter, requester=user, status=AnalysisRun.COMPLETE).select_related(
+            "requester", "session").in_bulk({use.run_id for use in candidates})
+        for use in candidates:
+            run = runs.get(use.run_id)
+            if run and _eligible(feedback[use.memory_id], run, use) and _current(run, verified, history):
+                assessments[use.memory_id].append(dict(run=run.pk, run_revision=run.revision,
+                                                        outcome=use.outcome, revision=use.outcome_revision))
     items = []
     for row in rows:
-        valid = _valid(row, now, verified)
+        valid = validity[row.pk]
         actions = _actions(user, row, valid)
         if locked:
             actions = [op for op in actions if row.scope == "feedback" and op in ("withdraw", "delete")]
@@ -139,9 +159,11 @@ def _view(user, matter):
                           team=row.team.name if row.team_id else None, issue=row.issue_id,
                           issue_version=row.issue_version, source=row.source_id, approved=bool(row.reviewed_at),
                           uses=applied.get(row.pk, []), actions=actions,
-                          assessments=assessments.get(row.pk, []) if valid and not locked and row.status == "active" else [],
+                          assessments=assessments.get(row.pk, []),
                           current_template=row.scope == "personal" or (
                               row.code in CHECKS and row.template_digest == review_cards.fingerprint(row.code))))
+        if row.pk in assessments:
+            items[-1]["recurrence"] = _recurrence(assessments[row.pk])
     return dict(records=items, preferences=PREFERENCES, checks=CHECKS, cards=review_cards.CARDS,
                 teams=[] if matter else list(_teams(user).values("id", "name")),
                 firm_submit=not matter and has_role(user, ADMIN), case_submit=bool(matter and not locked and is_lawyer(user)),
@@ -190,7 +212,8 @@ def _create(user, matter, data):
 def _eligible(row, run, use):
     # 仅计后续轮次、在人工核对前已经展示过的同版提示。汇总后补看的提示不能追认。
     return (row.source_id and run.pk > row.source_id and run.created_at >= row.created_at
-            and run.status == AnalysisRun.COMPLETE and run.reviewed_at and use.first_used_at <= run.reviewed_at)
+            and run.status == AnalysisRun.COMPLETE and run.reviewed_at and run.completed_at
+            and run.created_at <= use.first_used_at <= run.reviewed_at <= run.completed_at)
 
 
 def _assess(user, matter, data):

@@ -8,7 +8,8 @@ type Entry = {
   issue: number | null; issue_version: number | null; source: number | null; team: string | null;
   uses: [number, number][];
   current_template: boolean;
-  assessments: { run: number; outcome: string; revision: number }[];
+  assessments: { run: number; run_revision?: number; outcome: string; revision: number }[];
+  recurrence?: { repeated: number; not_repeated: number; answered: number; helped: number; irrelevant: number; unrated: number };
 };
 type List = {
   cards: Record<string, { scope: string; challenge: string; exception: string }>;
@@ -25,12 +26,49 @@ const actions: Record<string, string> = {
   approve: "批准共享", correct: "纠正", withdraw: "撤回", pause: "停用", resume: "重新启用", delete: "删除",
 };
 const outcomes: Record<string, string> = {
-  helped: "有帮助", repeated: "问题仍出现", irrelevant: "本轮不适用", "": "清除评价",
+  repeated: "问题仍出现", not_repeated: "问题未再出现", helped: "有帮助", irrelevant: "本轮不适用", "": "清除评价",
 };
 const field = "max-w-full rounded-md border border-stone-300 bg-white px-2 py-1.5 text-sm disabled:opacity-50";
 
 function options(values: Record<string, string>) {
   return Object.entries(values).map(([key, label]) => <option key={key} value={key}>{label}</option>);
+}
+
+function PersonalAssessment({ item, source, busy, save }: {
+  item: Entry; source: Props["source"]; busy: boolean; save: (body: object) => void;
+}) {
+  const [selected, setSelected] = useState("");
+  const stats = item.recurrence;
+  const entries = item.assessments ?? [];
+  const current = entries.find(a => a.run === source?.id && (!a.run_revision || a.run_revision === source.revision));
+  const history = entries.filter(a => a.run !== source?.id && a.run_revision);
+  const entry = selected ? history.find(a => String(a.run) === selected) : current;
+  if (!stats && !entry) return null;
+  return <section aria-label="私人复验记录" className="space-y-2 rounded bg-teal-50 p-3">
+    {stats && <>
+      <p className="font-medium">本条本版自报复发率 · {stats.answered
+        ? stats.repeated + "/" + stats.answered + "（" + Number((stats.repeated * 100 / stats.answered).toFixed(1)) + "%）"
+        : "暂无明确评价"}</p>
+      <p>仍出现 {stats.repeated} 轮 · 未再出现 {stats.not_repeated} 轮</p>
+      <p>不计入分母的轮次 · 有帮助 {stats.helped} · 不适用 {stats.irrelevant} · 未评价 {stats.unrated}</p>
+      <p className="text-stone-600">仅统计本人对本案有效轮次的明确评价，不能据此判断模型正确率。</p>
+    </>}
+    {history.length > 0 && <label>复验轮次 <select className={field} disabled={busy} value={selected}
+      onChange={event => setSelected(event.target.value)}>
+      <option value="">{current ? "当前分析 #" + current.run : "选择历史轮次"}</option>
+      {history.map(a => <option key={a.run} value={a.run}>分析 #{a.run} · {a.outcome ? outcomes[a.outcome] : "未评价"}</option>)}
+    </select></label>}
+    {entry && <>
+      <p>{entry === current ? "本轮私人复验" : "历史复验 · 分析 #" + entry.run} · {entry.outcome ? outcomes[entry.outcome] : "未评价"}</p>
+      <div className="flex flex-wrap gap-2">
+        {Object.entries(outcomes).map(([value, label]) => value !== entry.outcome && (stats || value !== "not_repeated") &&
+          <button className={field} disabled={busy} type="button" key={value}
+            onClick={() => save({ action: "assess", id: item.id, revision: item.revision,
+              run: entry.run, run_revision: entry.run_revision ?? source?.revision, outcome: value, outcome_revision: entry.revision })}>
+            {label}</button>)}
+      </div>
+    </>}
+  </section>;
 }
 
 export function ReviewMemory({ base, token, matterId, source }: Props) {
@@ -68,6 +106,7 @@ export function ReviewMemory({ base, token, matterId, source }: Props) {
   }
 
   useEffect(() => {
+    setList(null);
     if (open) void load();
     return () => { ++epoch.current; };
   }, [open, base, token, matterId, source?.id, source?.revision]);
@@ -85,22 +124,6 @@ export function ReviewMemory({ base, token, matterId, source }: Props) {
     const card = list?.cards?.[value];
     return card && <div className="space-y-1 text-stone-700">
       <p>{card.scope}，{card.challenge}</p><p>{card.exception}</p>
-    </div>;
-  }
-
-  function assess(item: Entry) {
-    const entry = item.assessments?.find(a => a.run === source?.id);
-    if (!entry || !source) return null;
-    return <div className="space-y-1 rounded bg-teal-50 p-2">
-      <p>本轮私人复验 · {outcomes[entry.outcome] && entry.outcome ? outcomes[entry.outcome] : "未评价"}</p>
-      <p>只记录本人感受，不自动判定正确率或更改清单。</p>
-      <div className="flex flex-wrap gap-2">
-        {Object.entries(outcomes).map(([value, label]) => value !== entry.outcome &&
-          <button className={field} disabled={busy} type="button" key={value}
-            onClick={() => void load({ action: "assess", id: item.id, revision: item.revision,
-              run: source.id, run_revision: source.revision, outcome: value, outcome_revision: entry.revision })}>
-            {label}</button>)}
-      </div>
     </div>;
   }
 
@@ -157,7 +180,8 @@ export function ReviewMemory({ base, token, matterId, source }: Props) {
             <p>{(item.scope === "personal" ? list.preferences : list.checks)[item.code]}</p>
             {details(item.code)}
           </>}
-          {assess(item)}
+          {item.scope === "feedback" && <PersonalAssessment key={item.revision} item={item} source={source}
+            busy={busy} save={body => void load(body)} />}
           <p className="text-stone-600">来源为{item.mine ? "本人选择" : "他人提交"}{item.approved && " · 已独立审核"}
             {item.source && " · 分析 #" + item.source}{item.issue && " · 争点 #" + item.issue + " 第 " + item.issue_version + " 版"}
             {" · "}第 {item.revision} 版 · 至 {new Date(item.expires).toLocaleString()}</p>
