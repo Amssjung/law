@@ -45,7 +45,7 @@ if ($LASTEXITCODE) { throw '测试镜像未就绪' }
 | --- | --- |
 | 了解功能和开发环境 | [实施计划与启动步骤](./law-firm-agent-implementation-plan.md) · [AI 实施计划](./law-firm-agent-ai-implementation-plan.md) |
 | 修改服务或桌面端 | [业务模块](./apps/practice/) · [接口契约](./contracts/api-v1.json) · [桌面源码](./desktop/src/) |
-| 评估模型及资料 | [工程题与证据核验](./scripts/r1/README.md) · [模型对照与配置](./scripts/r3/README.md) · [结构化证据评测](./scripts/r10/README.md) · [法源复核](./scripts/r6/README.md) |
+| 评估模型及资料 | [工程题与证据核验](./scripts/r1/README.md) · [模型对照与配置](./scripts/r3/README.md) · [结构化证据评测](./scripts/r10/README.md) · [法源复核](./scripts/r6/README.md) · [法源版本对照](./scripts/r11/README.md) |
 | 判断能否交付 | [评测结果](./law-firm-agent-ai-evaluation.md) · [未关闭事项](./law-firm-agent-open-items.md) · [验收清单](./deploy/acceptance-checklist.md) |
 | 部署及接管 | [安装、升级和恢复](./deploy/README.md) · [独立复建](./scripts/ai14/handover.md) |
 

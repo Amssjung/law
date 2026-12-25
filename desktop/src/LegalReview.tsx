@@ -9,12 +9,18 @@ type Entry = {
   language: string; translation: boolean; source: string; text: string; conditions: string;
   effective: string; expires: string | null; verified_on: string; transition: string;
 };
+const coverageNames = {
+  earlier: "在争议时段前结束", later: "在争议时段后开始", partial: "覆盖部分时段", full: "覆盖整个时段",
+};
+type VersionPeriod = Pick<Entry, "jurisdiction" | "version" | "language" | "effective" | "expires"> & {
+  coverage: keyof typeof coverageNames;
+};
 export type LegalReport = {
   matter_type: string;
   issues: { id: number; title: string; evidence: { material_id: number; version: number; page: number;
     supports: boolean; scope: string; limitation: string }[] }[];
   catalog: { id: number; label: string; through: string; approved_at: string; choices: [string, string, string][]; kinds?: string[][] } | null;
-  verification: { status: string; checked_quote: boolean;
+  verification: { status: string; checked_quote: boolean; history?: VersionPeriod[];
     locations?: { candidate: number; start: number; end: number; repeated: boolean }[]; concerns: string[]; candidates: Entry[]; next_step: string } | null;
 };
 
@@ -112,10 +118,23 @@ export function LegalReview({ data, last, verify }: {
           <h5 className="font-semibold">{result.status === "pending" ? "依据待核，暂不能引用" :
             result.checked_quote ? "版本和引文逐字匹配，适用性待核" : "找到对应版本，未核对引文"}</h5>
           {result.concerns.map((reason, i) => <p key={i} className="text-amber-900">{reason}</p>)}
+          {result.history && result.history.length > 0 &&
+            (result.history.length > 1 || result.history[0].coverage !== "full") &&
+            <section aria-label="同一位置的版本记录" className="grid min-w-0 gap-2 rounded-lg border border-stone-300 bg-white p-3">
+              <h6 className="font-semibold">本批次收录的原文版本</h6>
+              <p className="text-stone-600">仅比较时段。同号条文可能改写或改号，须另核修改决定和过渡规定。</p>
+              <ol className="divide-y divide-stone-200">
+                {result.history.map((item, i) => <li key={i} className="grid gap-1 break-words py-2">
+                  <span>{item.jurisdiction} · {item.version} · {item.language}</span>
+                  <span className="text-stone-700">{coverageNames[item.coverage]} · 本版起日 {item.effective}
+                    {" · 首个失效日 "}{item.expires || "未列明"}</span>
+                </li>)}
+              </ol>
+            </section>}
           {result.candidates.map((row, i) => <article key={i} className="grid gap-2 break-words rounded-lg border bg-white p-3">
             <h5 className="font-semibold">{row.jurisdiction} · {row.identifier} · {row.locator} · {row.version}</h5>
             <p>{row.kind} · {row.authority} · {row.language} · {row.translation ? "译文" : "原文"}</p>
-            <p>生效 {row.effective} · 首个失效日 {row.expires || "未列明"} · 核验日 {row.verified_on}</p>
+            <p>本版起日 {row.effective} · 首个失效日 {row.expires || "未列明"} · 核验日 {row.verified_on}</p>
             <p>来源 · {row.source}</p>
             {result.locations?.filter(hit => hit.candidate === i).map(hit =>
               <p key={hit.start} className="text-stone-700">原文第 {hit.start + 1} 至 {hit.end} 字{hit.repeated && " · 仅标出首处，请补足上下文"}</p>)}

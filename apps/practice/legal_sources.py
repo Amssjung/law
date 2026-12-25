@@ -115,6 +115,26 @@ def validate_query(payload):
         raise ValueError
 
 
+def version_history(matches, start, end):
+    """同一位置在本批次的版本索引。区间外只列元数据，不允许作为引文候选。"""
+    history = []
+    for row in matches:
+        if row["translation"]:
+            continue
+        first, stop = row["effective"], row["expires"]
+        if stop and stop <= start:
+            coverage = "earlier"
+        elif first > end:
+            coverage = "later"
+        elif first > start or (stop and stop <= end):
+            coverage = "partial"
+        else:
+            coverage = "full"
+        history.append(dict(jurisdiction=row["jurisdiction"], version=row["version"],
+                            language=row["language"], effective=first, expires=stop, coverage=coverage))
+    return sorted(history, key=lambda r: (r["jurisdiction"], r["effective"], r["version"], r["language"]))
+
+
 def verify(edition, query):
     start, end = query["start"], query["end"]
     regions = query["jurisdictions"]
@@ -161,7 +181,8 @@ def verify(edition, query):
     if quote and not locations:
         concerns.append("指定引文未在相应原文中逐字找到。")
     return dict(status="pending" if concerns else "matched", concerns=concerns, candidates=relevant,
-                locations=locations, checked_quote=bool(locations) and not concerns,
+                history=version_history(matches, start, end), locations=locations,
+                checked_quote=bool(locations) and not concerns,
                 next_step="请逐项核对适用前提、证据和例外。文字匹配不能证明观点成立。")
 
 
