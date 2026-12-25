@@ -436,19 +436,22 @@ function HearingDetail({ hearingId, base, token, lawyer, materials, onStatus, re
       return;
     }
     const active = latest.current;
+    const scope = life.current;
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
+      if (scope !== life.current) return;
       if (active !== latest.current || !await checkBeforeSending()) {
-        setError("庭次信息已刷新，请重新选择笔录。");
+        if (scope === life.current) setError("庭次信息已刷新，请重新选择笔录。");
         return;
       }
       const result = await apiUpload(base, `/api/v1/hearings/${current.id}/transcript/`, token, { name: file.name, bytes }, {
         request_id: `hearing-${current.id}-${crypto.randomUUID()}`,
       });
+      if (scope !== life.current) return;
       setError(result.ok ? "" : detailOf(result.body));
       if (result.ok) await refresh();
     } catch {
-      setError("未收到笔录回执，请先核对待审核列表。");
+      if (scope === life.current) setError("未收到笔录回执，请先核对待审核列表。");
     }
   }
 

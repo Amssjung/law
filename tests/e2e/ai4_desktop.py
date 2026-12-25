@@ -3,17 +3,17 @@ import os
 from unittest import skipUnless
 
 from django.conf import settings
-from django.test import LiveServerTestCase, override_settings
+from django.test import override_settings
 from playwright.sync_api import expect
 
-from tests.e2e.m3_desktop import desktop_window
+from tests.e2e.desk_server import DeskServerTestCase, desk_window
 from tests.integration.test_ai4_provenance import Scenario
 from tests.integration.test_m2_materials import PASSWORD
 
 
 @skipUnless(os.environ.get("LAW_AI4_LIVE") == "1", "需要显式启用 AI-4 桌面测试")
 @override_settings(MODEL_BACKEND="fixture")
-class ProvenanceDesktop(Scenario, LiveServerTestCase):
+class ProvenanceDesktop(Scenario, DeskServerTestCase):
     host = "127.0.0.1"
 
     def test_revoke_after_draft(self):
@@ -23,13 +23,13 @@ class ProvenanceDesktop(Scenario, LiveServerTestCase):
         balance = self.reconcile()
         # Scenario 使用 host 保存测试助手，LiveServerTestCase 用同名属性构造地址。
         self.host = type(self).host
-        with desktop_window() as (page, _, _):
+        with desk_window(self) as (base, page):
             def button(name):
                 return page.get_by_role("button", name=name, exact=True)
 
             page.evaluate("localStorage.setItem('lawfirm.deviceKey','device-demo-lawyer')")
             page.reload()
-            page.get_by_placeholder("https://firm.example", exact=True).fill(self.live_server_url)
+            page.get_by_placeholder("https://firm.example", exact=True).fill(base)
             button("连接本所服务").click()
             page.get_by_label("账号", exact=True).fill("demo-lawyer")
             page.get_by_label("密码", exact=True).fill(PASSWORD)

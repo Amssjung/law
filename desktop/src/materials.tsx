@@ -181,6 +181,7 @@ export function MaterialsPanel({
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const uploading = useRef(false);
 
   useEffect(() => {
     let stop = false;
@@ -202,6 +203,8 @@ export function MaterialsPanel({
     draftRef.current = cleared;
     setConfirmed(cleared.confirmed);
     setStaged(null);
+    uploading.current = false;
+    setBusy(false);
     setReceipt(null);
     setPreview(null);
     setCompare(null);
@@ -242,15 +245,19 @@ export function MaterialsPanel({
   }, [matterId, token, base]);
 
   async function stageFromPath(path: string) {
+    const active = generation.current;
     try {
       const file = await invoke<RustFile>("read_dropped_file", { path });
-      stage(file);
+      if (active === generation.current) stage(file);
     } catch (caught) {
+      if (active !== generation.current) return;
       setError(typeof caught === "string" ? caught : "没有读到拖入的文件");
     }
   }
 
   function stage(file: RustFile) {
+    if (uploading.current) return;
+    setReceipt(null);
     const bytes = bytesFromBase64(file.bytes_base64);
     setStaged((current) => ({
       name: file.name,
@@ -262,12 +269,14 @@ export function MaterialsPanel({
   }
 
   async function refresh() {
+    const active = generation.current;
     const [factResult, materialResult, issueResult, deadlineResult] = await Promise.all([
       apiRequest(base, `/api/v1/matters/${matterId}/facts/`, token),
       apiRequest(base, `/api/v1/matters/${matterId}/materials/`, token),
       apiRequest(base, `/api/v1/matters/${matterId}/issues/`, token),
       apiRequest(base, `/api/v1/matters/${matterId}/deadlines/`, token),
     ]);
+    if (active !== generation.current) return;
     if (factResult.ok && Array.isArray(factResult.body.results)) {
       setFacts(factResult.body.results as FactRow[]);
     }
@@ -354,10 +363,12 @@ export function MaterialsPanel({
   }
 
   async function pickFile() {
+    const active = generation.current;
     try {
       const file = await invoke<RustFile>("pick_import_file");
-      stage(file);
+      if (active === generation.current) stage(file);
     } catch (caught) {
+      if (active !== generation.current) return;
       setError(typeof caught === "string" ? caught : "没有选择文件");
     }
   }
@@ -368,7 +379,12 @@ export function MaterialsPanel({
       setError(reason || "请选择要导入的文件");
       return;
     }
+    if (uploading.current) return;
+    const active = generation.current;
+    uploading.current = true;
     setBusy(true);
+    setReceipt(null);
+    setNotice("");
     setError("");
     const fields: Record<string, string> = { request_id: staged.requestId };
     if (supersedesId) {
@@ -378,11 +394,15 @@ export function MaterialsPanel({
     try {
       result = await apiUpload(base, `/api/v1/matters/${matterId}/materials/`, token, staged, fields);
     } catch {
-      setBusy(false);
-      setError(lostReceiptMessage());
+      if (active === generation.current) setError(lostReceiptMessage());
       return;
+    } finally {
+      if (active === generation.current) {
+        uploading.current = false;
+        setBusy(false);
+      }
     }
-    setBusy(false);
+    if (active !== generation.current) return;
     if (!result.ok) {
       const current = result.body.current;
       if (current && typeof current === "object") {
@@ -397,7 +417,7 @@ export function MaterialsPanel({
     setReceipt(next);
     setNotice(next.duplicate ? "这份材料已经收过，返回了原来的回执。" : "已收到材料");
     await openStored(next.id);
-    await refresh();
+    if (active === generation.current) await refresh();
   }
 
   async function recordFact() {
@@ -765,7 +785,13 @@ export function MaterialsPanel({
       </label>
       <label className="flex flex-col gap-1 text-sm">
         作为哪一版的修订
-        <select className="rounded-lg border border-stone-300 px-3 py-2" value={supersedesId} onChange={(event) => setSupersedesId(event.target.value)}>
+        <select className="rounded-lg border border-stone-300 px-3 py-2" value={supersedesId} disabled={busy} onChange={(event) => {
+          setSupersedesId(event.target.value);
+          if (staged) setStaged({ ...staged, requestId: crypto.randomUUID() });
+          setReceipt(null);
+          setError("");
+          setNotice("");
+        }}>
           <option value="">新材料，不替代旧版</option>
           {materials.map((item) => (
             <option key={item.id} value={String(item.id)}>
@@ -775,7 +801,7 @@ export function MaterialsPanel({
         </select>
       </label>
       <div className="flex flex-wrap gap-2">
-        <button className="rounded-lg border border-stone-400 px-3 py-2" type="button" onClick={() => void pickFile()}>
+        <button className="rounded-lg border border-stone-400 px-3 py-2" type="button" disabled={busy} onClick={() => void pickFile()}>
           选择 PDF 或纯文本
         </button>
         <button className="rounded-lg bg-stone-800 px-3 py-2 text-stone-50 disabled:opacity-50" type="button" disabled={busy} onClick={() => void upload()}>

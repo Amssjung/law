@@ -263,13 +263,22 @@ class MaterialImportView(ClientAPIView):
 
     def post(self, request, matter_id: int):
         request_id = request.data.get("request_id") if isinstance(request.data.get("request_id"), str) else ""
+        versions = request.data.getlist("supersedes_id") if "supersedes_id" in request.data else []
+        previous = None
+        if versions and versions != [""]:
+            if len(versions) != 1 or not isinstance(versions[0], str) or len(versions[0]) > 19:
+                return finish(400, "请核对修订目标", None)
+            previous = _optional_id(versions[0]) if versions[0].isascii() else None
+            if not previous or previous >= 2**63:
+                return finish(400, "请核对修订目标", None)
         return finish(
             *import_material(
                 request.user,
                 matter_id,
                 request.FILES.get("file"),
                 request_id,
-                _optional_id(request.data.get("supersedes_id")),
+                previous,
+                session=request.auth,
             )
         )
 
@@ -594,7 +603,8 @@ class HearingTranscriptView(PrivateResultView):
         if blocked:
             return finish(*blocked)
         request_id = request.data.get("request_id") if isinstance(request.data.get("request_id"), str) else ""
-        return finish(*receive_transcript(request.user, hearing_id, request.FILES.get("file"), request_id))
+        return finish(*receive_transcript(request.user, hearing_id, request.FILES.get("file"), request_id,
+                                          session=request.auth))
 
 
 class HearingFileView(PrivateResultView):

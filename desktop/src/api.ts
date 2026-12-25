@@ -88,9 +88,32 @@ export async function apiUpload(
   if (token) {
     headers.set("Authorization", `Bearer ${token}`);
   }
-  const response = await fetch(`${base}${path}`, { method: "POST", headers, body, cache: "no-store" });
-  const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
-  return { ok: response.ok, status: response.status, body: payload };
+  const response = await fetch(`${base}${path}`, { method: "POST", headers, body, cache: "no-store", redirect: "error" });
+  const payload: unknown = await response.json().catch(() => null);
+  if (response.status === 401) return { ok: false, status: 401, body: { detail: "登录已失效，请重新验证" } };
+  if (response.status >= 500 || !payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new Error("未能核实上传回执");
+  }
+  const receipt = payload as Record<string, unknown>;
+  if (response.ok && !await validUploadReceipt(path, fields.request_id, receipt, copy)) {
+    throw new Error("上传回执不完整或不匹配");
+  }
+  return { ok: response.ok, status: response.status, body: receipt };
+}
+
+async function validUploadReceipt(path: string, requestId: string, receipt: Record<string, unknown>, bytes: Uint8Array<ArrayBuffer>) {
+  const id = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+  if (path.endsWith("/transcript/")) {
+    const filing = receipt.transcript as Record<string, unknown> | undefined;
+    return filing && id(filing.id) && id(filing.material_id) && (filing.status === "pending" || filing.status === "filed");
+  }
+  // 完全相同的原件可返回第一次入库的回执，首次入库必须对应本次请求号。
+  if (!path.endsWith("/materials/") || !id(receipt.id) || !id(receipt.version_number) ||
+      typeof receipt.original_name !== "string" || typeof receipt.sha256 !== "string" ||
+      typeof receipt.request_id !== "string" || typeof receipt.duplicate !== "boolean" ||
+      (!receipt.duplicate && receipt.request_id !== requestId)) return false;
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return receipt.sha256 === Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
 export function detailOf(body: Record<string, unknown>): string {

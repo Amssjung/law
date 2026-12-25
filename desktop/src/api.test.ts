@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { apiRequest, checkService } from "./api";
+import { apiRequest, apiUpload, checkService } from "./api";
 import { CLIENT_VERSION } from "./version";
 
 describe("desktop connection checks", () => {
@@ -56,6 +56,53 @@ describe("desktop connection checks", () => {
     vi.stubGlobal("fetch", fetch);
     await expect(checkService(base)).rejects.toThrow("尚未就绪");
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("upload receipts", () => {
+  const fields = { request_id: "test-upload-1" };
+  const file = { name: "note.txt", bytes: new Uint8Array([1, 2]) };
+  const receipt = { id: 7, request_id: fields.request_id, sha256: "a12871fee210fb8619291eaea194581cbd2531e4b23759d225f6806923f63222",
+    original_name: file.name, version_number: 1, duplicate: false };
+  const upload = (path = "/api/v1/matters/1/materials/") => apiUpload("", path, "", file, fields);
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each(["{", "[]", "{}", JSON.stringify({ ...receipt, id: 0 }),
+    JSON.stringify({ ...receipt, duplicate: true, sha256: "a".repeat(64) }),
+    JSON.stringify({ ...receipt, request_id: "other-request" })])("never confirms a missing or mismatched receipt %s", async raw => {
+    const fetch = vi.fn().mockResolvedValue(new Response(raw, { status: 201 }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(upload()).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("accepts a prior receipt for duplicate content and preserves version conflicts", async () => {
+    const prior = { ...receipt, request_id: "earlier-request", duplicate: true };
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json(receipt, { status: 201 }))
+      .mockResolvedValueOnce(Response.json(prior))
+      .mockResolvedValueOnce(Response.json({ current: prior }, { status: 409 }));
+    vi.stubGlobal("fetch", fetch);
+    expect(await upload()).toMatchObject({ ok: true, body: receipt });
+    expect(await upload()).toMatchObject({ ok: true, body: prior });
+    expect(await upload()).toMatchObject({ ok: false, status: 409, body: { current: prior } });
+    expect(fetch.mock.calls[0][1].redirect).toBe("error");
+  });
+
+  it("only accepts the hearing filing receipt at the transcript endpoint", async () => {
+    const path = "/api/v1/hearings/2/transcript/";
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(receipt))
+      .mockResolvedValueOnce(Response.json({ transcript: { id: 8, material_id: 7, status: "pending" } })));
+    await expect(upload(path)).rejects.toThrow();
+    expect(await upload(path)).toMatchObject({ ok: true });
+  });
+
+  it("does not retry a disconnected or failed upload", async () => {
+    const fetch = vi.fn().mockRejectedValueOnce(new TypeError("disconnected"))
+      .mockResolvedValueOnce(Response.json({ detail: "upstream" }, { status: 502 }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(upload()).rejects.toThrow();
+    await expect(upload()).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 });
 

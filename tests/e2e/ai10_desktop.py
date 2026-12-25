@@ -4,11 +4,12 @@ from unittest import skipUnless
 
 from django.conf import settings
 from django.core.management import call_command
-from django.test import LiveServerTestCase, override_settings
+from django.test import override_settings
 from playwright.sync_api import expect
 
 from apps.practice.models import FactStatement, InquiryEvent, MaterialPage, ReviewMemory
-from tests.e2e.m3_desktop import database_call, desktop_window
+from tests.e2e.desk_server import DeskServerTestCase, desk_window
+from tests.e2e.m3_desktop import database_call
 from tests.integration.test_ai10_inquiries import PROOF, SOURCE
 from tests.integration.test_m2_materials import PASSWORD
 from tests.integration.test_m7_ops import material_host
@@ -16,7 +17,7 @@ from tests.integration.test_m7_ops import material_host
 
 @skipUnless(os.environ.get("LAW_AI10_LIVE") == "1", "需要显式启用 AI-10 桌面测试")
 @override_settings(MODEL_BACKEND="off")
-class InquiryDesktop(LiveServerTestCase):
+class InquiryDesktop(DeskServerTestCase):
     host = "127.0.0.1"
 
     def test_hypothesis_questions_and_reverification(self):
@@ -37,13 +38,13 @@ class InquiryDesktop(LiveServerTestCase):
         confirm = self.client.post(f"/api/v1/facts/{fid}/confirm/", data={"record_version": 1},
                                    content_type="application/json", **headers)
         self.assertEqual(confirm.status_code, 200)
-        with desktop_window() as (page, _, _):
+        with desk_window(self) as (base, page):
             def click(text):
                 page.get_by_role("button", name=text, exact=True).click()
 
             page.evaluate("localStorage.setItem('lawfirm.deviceKey','device-demo-lawyer')")
             page.reload()
-            page.get_by_placeholder("https://firm.example", exact=True).fill(self.live_server_url)
+            page.get_by_placeholder("https://firm.example", exact=True).fill(base)
             click("连接本所服务")
             page.get_by_label("账号", exact=True).fill("demo-lawyer")
             page.get_by_label("密码", exact=True).fill(PASSWORD)

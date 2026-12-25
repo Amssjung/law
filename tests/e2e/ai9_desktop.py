@@ -5,20 +5,21 @@ from unittest import skipUnless
 
 from django.conf import settings
 from django.core.management import call_command
-from django.test import LiveServerTestCase, override_settings
+from django.test import override_settings
 from playwright.sync_api import expect
 
 from apps.accounts.models import AuditEvent
 from apps.practice.analysis import process_analysis
 from apps.practice.models import ReviewMemory
-from tests.e2e.m3_desktop import database_call, desktop_window
+from tests.e2e.desk_server import DeskServerTestCase, desk_window
+from tests.e2e.m3_desktop import database_call
 from tests.integration.test_m2_materials import PASSWORD
 from tests.integration.test_m7_ops import material_host
 
 
 @skipUnless(os.environ.get("LAW_AI9_LIVE") == "1", "需要显式启用 AI-9 桌面测试")
 @override_settings(MODEL_BACKEND="fixture")
-class MemoryDesktop(LiveServerTestCase):
+class MemoryDesktop(DeskServerTestCase):
     host = "127.0.0.1"
 
     def test_preference_feedback_and_withdrawal(self):
@@ -29,14 +30,16 @@ class MemoryDesktop(LiveServerTestCase):
         upload = host.upload(headers, matter, "ai9.txt", "2026-03-02 已收到第二批货物。".encode(), "ai9-memory-001")
         self.assertEqual(upload.status_code, 201)
         call_command("run_worker", "--once")
-        with desktop_window() as (page, _, _):
+        with desk_window(self) as (base, page):
             receipts = {"analysis": [], "memory": []}
+            probes = []
 
             def observe(response):
                 if response.request.method == "POST":
                     for name in receipts:
                         if response.url.endswith(f"/{name}/"):
                             receipts[name].append(response.status)
+                            probes.append((response.headers.get("x-law-probe"), name, response.status))
 
             page.on("response", observe)
 
@@ -54,7 +57,7 @@ class MemoryDesktop(LiveServerTestCase):
 
             page.evaluate("localStorage.setItem('lawfirm.deviceKey','device-demo-lawyer')")
             page.reload()
-            page.get_by_placeholder("https://firm.example", exact=True).fill(self.live_server_url)
+            page.get_by_placeholder("https://firm.example", exact=True).fill(base)
             button("连接本所服务").click()
             page.get_by_label("账号", exact=True).fill("demo-lawyer")
             page.get_by_label("密码", exact=True).fill(PASSWORD)
@@ -133,6 +136,10 @@ class MemoryDesktop(LiveServerTestCase):
             self.assertEqual(database_call(lambda: ReviewMemory.objects.filter(status="active").count()), 0)
             print("桌面写入回执", receipts, flush=True)
             self.assertEqual(receipts, {"analysis": [201, 200] * 3, "memory": [200] * 8})
-            for action, count in [("analysis.complete", 3), ("memory.assess", 4), ("memory.withdraw", 1)]:
+            if os.environ.get("LAW_TRACE_WSGI") == "1":
+                self.assertEqual([p[0] for p in probes], [str(n) for n in range(1, 15)])
+                print("client_write_receipts", probes, flush=True)
+            for action, count in [("analysis.start", 3), ("analysis.review", 3), ("analysis.complete", 3),
+                                  ("memory.create", 2), ("memory.assess", 4), ("memory.withdraw", 1), ("memory.pause", 1)]:
                 self.assertEqual(database_call(lambda: AuditEvent.objects.filter(action=action).count()), count)
             print("原文前置、人工汇总、本人纠错、撤回与恢复默认顺序通过")

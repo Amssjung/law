@@ -6,15 +6,21 @@ from urllib.parse import urlsplit
 
 from django.test import LiveServerTestCase, TransactionTestCase
 
-from tests.e2e.m3_desktop import desktop_window
-from tests.e2e.m4_desktop import local_asgi
-
 TRACE_WSGI = os.environ.get("LAW_TRACE_WSGI") == "1"
 DeskServerTestCase = LiveServerTestCase if TRACE_WSGI else TransactionTestCase
 
 
 @contextmanager
 def desk_window(test):
+    with desk_session(test) as (base, page, _, _):
+        yield base, page
+
+
+@contextmanager
+def desk_session(test):
+    from tests.e2e.m3_desktop import desktop_window
+    from tests.e2e.m4_desktop import local_asgi
+
     ready = False
     sockets = []
 
@@ -30,11 +36,11 @@ def desk_window(test):
 
     service = nullcontext(test.live_server_url) if TRACE_WSGI else local_asgi()
     # ASGI 先发出关闭帧，等 WebView 确认断开后再结束桌面测试进程。
-    with desktop_window() as (page, _, _):
+    with desktop_window() as (page, pid, playwright):
         with service as base:
             if not TRACE_WSGI:
                 page.on("websocket", observe)
-            yield base, page
+            yield base, page, pid, playwright
             if not TRACE_WSGI:
                 test.assertTrue(ready, "工作台未收到实时连接确认")
                 print("desk_socket ASGI ready")

@@ -16,12 +16,13 @@ from urllib.request import urlopen
 from django.conf import settings
 from django.core.management import call_command
 from django.db import connections
-from django.test import LiveServerTestCase, override_settings
+from django.test import override_settings
 from playwright.sync_api import expect, sync_playwright
 from pypdf import PdfWriter
 
 from apps.practice.evaluation import TIMELINE
 from apps.practice.models import DecisionRecord, FactStatement, MaterialRecord, SkillRun
+from tests.e2e.desk_server import DeskServerTestCase, desk_session
 
 ROOT = Path(__file__).resolve().parents[2]
 DESKTOP = ROOT / "desktop"
@@ -98,7 +99,7 @@ def desktop_window(*, scratch=None):
 
 @skipUnless(os.environ.get("LAW_M3_LIVE") == "1", "需要显式启用本机桌面测试")
 @override_settings(MODEL_BACKEND="ollama")
-class DesktopAcceptance(LiveServerTestCase):
+class DesktopAcceptance(DeskServerTestCase):
     host = "127.0.0.1"
 
     def test_real_agent_and_review(self):
@@ -121,7 +122,7 @@ class DesktopAcceptance(LiveServerTestCase):
         for i, text in enumerate(TIMELINE):
             upload(f"timeline-{i}.txt", text)
         call_command("run_worker", "--once")
-        with desktop_window() as (page, app_pid, playwright):
+        with desk_session(self) as (base, page, app_pid, playwright):
             def button(name):
                 return page.get_by_role("button", name=name, exact=True)
 
@@ -145,7 +146,7 @@ class DesktopAcceptance(LiveServerTestCase):
 
             page.evaluate("localStorage.setItem('lawfirm.deviceKey','device-demo-lawyer')")
             page.reload()
-            fill("https://firm.example", self.live_server_url)
+            fill("https://firm.example", base)
             button("连接本所服务").click()
             page.get_by_label("账号", exact=True).fill("demo-lawyer")
             page.get_by_label("密码", exact=True).fill(PASSWORD)
@@ -153,7 +154,7 @@ class DesktopAcceptance(LiveServerTestCase):
             button("接谈").click()
             button("示例客户 · 已立案").click()
             panel = page.locator("section").filter(has=page.get_by_role("heading", name="建议与决定")).last
-            expect(panel.get_by_text("允许的模型", exact=False)).to_be_visible()
+            expect(panel.get_by_text("默认模型：", exact=False)).to_be_visible()
             print("Tauri 窗口连接临时服务，承办律师打开已立案事项")
             events = skill("整理时间线")
             self.assertEqual({row["occurred_on"] for row in events}, {"2026-03-02", "2026-03-05"})
@@ -243,11 +244,11 @@ class DesktopAcceptance(LiveServerTestCase):
                     print("模型端口不可达，桌面提示转人工，没有生成候选，手工事实已保存")
             with playwright.chromium.launch(headless=True) as browser:
                 admin = browser.new_page()
-                admin.goto(self.live_server_url + "/manage/login/")
+                admin.goto(base + "/manage/login/")
                 admin.locator("#id_username").fill("demo-admin")
                 admin.locator("#id_password").fill(PASSWORD)
                 admin.get_by_role("button", name="进入管理端").click()
-                admin.goto(self.live_server_url + "/manage/model/")
+                admin.goto(base + "/manage/model/")
                 expect(admin.get_by_role("heading", name="模型用途")).to_be_visible()
                 for private in ("M3XZ", "第二批货物发出", "实际流水", "对方还欠我八十万"):
                     self.assertNotIn(private, admin.content())

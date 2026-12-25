@@ -5,7 +5,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from django.conf import settings
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import F, Max, Prefetch
 
 from apps.accounts.audit import record_audit
@@ -13,6 +13,7 @@ from apps.accounts.roles import LAWYER
 from apps.practice.access import HIDDEN, can_read_material, has_role, matter_for_member
 from apps.practice.coverage import describe
 from apps.practice.fulfillment import lock_for_write, locked_write_block
+from apps.practice.model_access import active_actor
 from apps.practice.models import (
     Deadline,
     DeadlineHandling,
@@ -31,7 +32,18 @@ MAX_BYTES = 20 * 1024 * 1024
 REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{8,80}$")
 
 
-def import_material(user, matter_id: int, upload, request_id: str, supersedes_id: int | None, *, hearing=None):
+def _lock_import(firm_id, request_id, digest):
+    # 请求号在全所唯一，原件路径也按律所和摘要共享。仅锁住这两个键，按固定顺序取锁。
+    # PostgreSQL 随事务结束释放锁，业务判断仍使用完整请求号、文件摘要和案件编号。
+    keys = (f"material-request:{firm_id}:{request_id}", f"material-file:{firm_id}:{digest}")
+    locks = {int.from_bytes(hashlib.sha256(key.encode()).digest()[:8], signed=True) for key in keys}
+    with connection.cursor() as cursor:
+        for key in sorted(locks):
+            cursor.execute("SELECT pg_advisory_xact_lock(%s)", [key])
+
+
+def import_material(user, matter_id: int, upload, request_id: str, supersedes_id: int | None, *,
+                    hearing=None, session=None):
     matter = matter_for_member(user, matter_id)
     if matter is None:
         return 404, HIDDEN, None
@@ -55,44 +67,48 @@ def import_material(user, matter_id: int, upload, request_id: str, supersedes_id
         return 400, "文件超过可接收的大小", None
     content_type = "application/pdf" if suffix == ".pdf" else "text/plain"
     digest = hashlib.sha256(data).hexdigest()
-    previous = None
-    if supersedes_id is not None:
-        previous = MaterialRecord.objects.filter(
-            pk=supersedes_id, matter=matter, firm_id=matter.firm_id, state=MaterialRecord.HELD,
-        ).first()
-        if previous is None:
-            return 404, HIDDEN, None
-    existing_request = MaterialRecord.objects.filter(firm_id=matter.firm_id, request_id=request_id).first()
-    if existing_request is not None:
-        if existing_request.matter_id != matter.id or existing_request.sha256 != digest:
-            return 409, "同一请求不能改成另一份文件", None
-        if hearing is not None:
-            if existing_request.state not in {MaterialRecord.PENDING_FILING, MaterialRecord.HELD}:
-                return 404, HIDDEN, None
-            if not existing_request.hearing_filings.filter(hearing=hearing).exists():
-                return 409, "请求编号已用于其他来源", None
-        elif existing_request.state != MaterialRecord.HELD:
-            return 404, HIDDEN, None
-        return 200, "", _receipt(existing_request, duplicate=True)
-    matches = MaterialRecord.objects.filter(matter=matter, sha256=digest)
-    if hearing is not None:
-        matches = matches.filter(
-            hearing_filings__hearing=hearing, state__in=[MaterialRecord.PENDING_FILING, MaterialRecord.HELD],
-        )
-    else:
-        matches = matches.filter(state=MaterialRecord.HELD)
-    same_bytes = matches.order_by("id").first()
-    if same_bytes is not None and previous is None:
-        return 200, "", _receipt(same_bytes, duplicate=True)
     with transaction.atomic():
         blocked = lock_for_write(matter)
         if blocked:
             return blocked
-        if previous is not None:
-            locked = MaterialRecord.objects.select_for_update().filter(pk=previous.pk, matter=matter).first()
-            if locked is None:
+        _lock_import(matter.firm_id, request_id, digest)
+        # 等待案件锁或共享文件时，案件成员、设备、登录状态和先到的回执都可能改变。
+        matter = matter_for_member(user, matter_id)
+        if not matter or matter.status != PotentialMatter.FILED or not active_actor(user, session):
+            return 404, HIDDEN, None
+        previous = None
+        if supersedes_id is not None:
+            previous = MaterialRecord.objects.select_for_update().filter(
+                pk=supersedes_id, matter=matter, firm_id=matter.firm_id, state=MaterialRecord.HELD,
+            ).first()
+            if previous is None:
                 return 404, HIDDEN, None
-            previous = locked
+        existing_request = MaterialRecord.objects.filter(firm_id=matter.firm_id, request_id=request_id).first()
+        if existing_request is not None:
+            if (existing_request.matter_id != matter.id or existing_request.sha256 != digest
+                    or existing_request.previous_id != supersedes_id or existing_request.content_type != content_type):
+                return 409, "同一请求不能更换案件、文件类型、内容或修订目标", None
+            if hearing is not None:
+                if existing_request.state not in {MaterialRecord.PENDING_FILING, MaterialRecord.HELD}:
+                    return 404, HIDDEN, None
+                if not existing_request.hearing_filings.filter(hearing=hearing).exists():
+                    return 409, "请求编号已用于其他来源", None
+            elif existing_request.state != MaterialRecord.HELD:
+                return 404, HIDDEN, None
+            elif existing_request.hearing_filings.exists():
+                return 409, "请求编号已用于其他来源", None
+            return 200, "", _receipt(existing_request, duplicate=True)
+        matches = MaterialRecord.objects.filter(matter=matter, sha256=digest, content_type=content_type)
+        if hearing is not None:
+            matches = matches.filter(
+                hearing_filings__hearing=hearing, state__in=[MaterialRecord.PENDING_FILING, MaterialRecord.HELD],
+            )
+        else:
+            matches = matches.filter(state=MaterialRecord.HELD)
+        same_bytes = matches.order_by("id").first()
+        if same_bytes is not None and previous is None:
+            return 200, "", _receipt(same_bytes, duplicate=True)
+        if previous is not None:
             current_child = (
                 MaterialRecord.objects.select_for_update()
                 .filter(previous=previous, matter=matter, state=MaterialRecord.HELD)

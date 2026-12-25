@@ -542,23 +542,25 @@ def transcript_access(user, hearing_id):
 
 
 @transaction.atomic
-def receive_transcript(user, hearing_id: int, upload, request_id: str):
+def receive_transcript(user, hearing_id: int, upload, request_id: str, *, session=None):
     hearing = _hearing_for(user, hearing_id, lock=True)
     if hearing is None:
         return 404, HIDDEN, None
     permission = _permission(hearing)
     if not _can_work(user) or not _filing_allowed(hearing, permission):
         return 403, "未获准入卷，不能提交正式笔录", None
-    status, detail, receipt = import_material(user, hearing.matter_id, upload, request_id, None, hearing=hearing)
+    status, detail, receipt = import_material(user, hearing.matter_id, upload, request_id, None,
+                                              hearing=hearing, session=session)
     if status not in {200, 201} or receipt is None:
         return status, detail, receipt
-    filing, _created = HearingFiling.objects.get_or_create(
+    filing, created = HearingFiling.objects.get_or_create(
         hearing=hearing,
         material_id=receipt["id"],
         defaults={"status": HearingFiling.PENDING},
     )
-    _broadcast(hearing.id)
-    record_audit(user, "hearing.transcript", "接收正式笔录", target_type="hearing", target_id=hearing.id)
+    if created:
+        _broadcast(hearing.id)
+        record_audit(user, "hearing.transcript", "接收正式笔录", target_type="hearing", target_id=hearing.id)
     hearing = Hearing.objects.select_related("matter", "permission").get(pk=hearing.pk)
     payload = hearing_payload(hearing, user)
     payload["transcript"] = {"id": filing.id, "material_id": filing.material_id, "status": filing.status}

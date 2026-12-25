@@ -5,10 +5,10 @@ from pathlib import Path
 from unittest import skipUnless
 
 from django.conf import settings
-from django.test import LiveServerTestCase, override_settings
+from django.test import override_settings
 from playwright.sync_api import expect
 
-from tests.e2e.m3_desktop import desktop_window
+from tests.e2e.desk_server import DeskServerTestCase, desk_session
 from tests.integration.test_ai7_legal import PATH, SAMPLE
 from tests.integration.test_m2_materials import PASSWORD
 from tests.integration.test_m7_ops import material_host
@@ -16,17 +16,17 @@ from tests.integration.test_m7_ops import material_host
 
 @skipUnless(os.environ.get("LAW_AI7_LIVE") == "1", "需要显式启用 AI-7 桌面测试")
 @override_settings(MODEL_BACKEND="off")
-class LegalDesktop(LiveServerTestCase):
+class LegalDesktop(DeskServerTestCase):
     host = "127.0.0.1"
 
     def test_admin_review_then_verify(self):
         self.assertEqual(settings.APP_ENV, "test")
         self.assertEqual(settings.DATABASES["default"]["NAME"], "test_law_eval")
         material_host(self).filed_matter()
-        with desktop_window() as (page, _, playwright), playwright.chromium.launch(headless=True) as browser:
+        with desk_session(self) as (base, page, _, playwright), playwright.chromium.launch(headless=True) as browser:
             def login(username):
                 site = browser.new_page()
-                site.goto(self.live_server_url + PATH)
+                site.goto(base + PATH)
                 site.locator("#id_username").fill(username)
                 site.locator("#id_password").fill(PASSWORD)
                 site.get_by_role("button", name="进入管理端").click()
@@ -52,7 +52,7 @@ class LegalDesktop(LiveServerTestCase):
 
             page.evaluate("localStorage.setItem('lawfirm.deviceKey','device-demo-lawyer')")
             page.reload()
-            page.get_by_placeholder("https://firm.example", exact=True).fill(self.live_server_url)
+            page.get_by_placeholder("https://firm.example", exact=True).fill(base)
             click("连接本所服务")
             page.get_by_label("账号", exact=True).fill("demo-lawyer")
             page.get_by_label("密码", exact=True).fill(PASSWORD)

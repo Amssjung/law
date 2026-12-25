@@ -26,7 +26,7 @@ def main():
     start_response = basehttp.ServerHandler.start_response
 
     def trace_response(handler, status, headers, exc_info=None):
-        # 仅标记测试服务器实际收到的文书写请求，不记录请求行、账号、正文或原始头。
+        # 只在测试服务标记写回执，不记录请求行、账号、正文或原始头。
         request = handler.request_handler
         request._last_probe = None
         request._last_status = status.split()[0]
@@ -34,15 +34,17 @@ def main():
         path = handler.environ.get("PATH_INFO", "")
         request._last_endpoint = {"/ws/v1/desk/": "desk_socket", "/ws/v1/session/": "session_socket",
                                   "/favicon.ico": "favicon"}.get(path, "other")
-        if path.endswith("/document/"):
-            request._last_endpoint = "document"
+        observed = ("analysis", "memory") if sys.argv[1:] == ["--review"] else ("document",)
+        for endpoint in observed:
+            if path.endswith(f"/{endpoint}/"):
+                request._last_endpoint = endpoint
         if handler.environ.get("HTTP_UPGRADE", "").lower() == "websocket":
             print("websocket_upgrade", request._last_endpoint, request._last_status, flush=True)
-        if request._last_method == "POST" and request._last_endpoint == "document":
+        if request._last_method == "POST" and request._last_endpoint in observed:
             probe = str(next(sequence))
             request._last_probe = probe
             headers = [*headers, ("X-Law-Probe", probe)]
-            print("server_document_receipt", probe, status.split()[0], flush=True)
+            print(f"server_{request._last_endpoint}_receipt", probe, status.split()[0], flush=True)
         return start_response(handler, status, headers, exc_info)
 
     def count_requests(handler):
@@ -51,7 +53,7 @@ def main():
             result = handle(handler)
         except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
             print("prior_handler_returns", getattr(handler, "_prior_returns", 0),
-                  "last_document_probe", getattr(handler, "_last_probe", None),
+                  "last_write_probe", getattr(handler, "_last_probe", None),
                   "last_response", getattr(handler, "_last_method", None),
                   getattr(handler, "_last_endpoint", None), getattr(handler, "_last_status", None), flush=True)
             raise
