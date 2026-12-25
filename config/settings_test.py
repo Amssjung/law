@@ -22,6 +22,11 @@ if os.environ.get("POSTGRES_DB") != "law_eval":
 if os.environ.get("DB_PORT") != "55433":
     _abort("config.settings_test refuses DB_PORT other than 55433")
 
+# Windows may reserve the default port for a virtual network. Never inherit a development port.
+_test_port = os.environ.get("LAW_TEST_PORT", "55433")
+if _test_port not in {"55433", "45433"}:
+    _abort("config.settings_test refuses unexpected LAW_TEST_PORT")
+
 if os.environ.get("DB_HOST") not in {"127.0.0.1", "localhost"}:
     _abort("config.settings_test refuses a non-local DB_HOST")
 
@@ -45,6 +50,8 @@ if shares_dev_media:
     _abort("config.settings_test refuses a media path that overlaps var/private")
 
 from config.settings import *  # noqa: E402,F403
+
+DATABASES = {**DATABASES, "default": {**DATABASES["default"], "PORT": _test_port}}
 
 _test_media = tempfile.TemporaryDirectory(prefix="law-test-media-")
 PRIVATE_MEDIA_ROOT = Path(_test_media.name)

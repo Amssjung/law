@@ -2,7 +2,7 @@ services:
   db:
     image: docker.m.daocloud.io/library/postgres@sha256:d37cf83f425854e3332fe14def56d7f1562ee512fe7b7888b9754e3b62d32a85
     ports:
-      - "127.0.0.1:55433:5432"
+      - "127.0.0.1:${LAW_TEST_PORT:-55433}:5432"
     environment:
       POSTGRES_DB: law_eval
       POSTGRES_USER: law_eval

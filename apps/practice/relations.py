@@ -7,16 +7,14 @@ from django.db import transaction
 from apps.accounts.audit import record_audit
 from apps.practice import coverage, model_gateway, retrieval
 from apps.practice.access import HIDDEN, can_view_matter, is_lawyer
-from apps.practice.amount_mentions import mentions, normalized
 from apps.practice.fulfillment import archive_locked
 from apps.practice.model_access import active_actor, current_materials
 from apps.practice.models import MaterialPage, MatterRelations, PotentialMatter
+from apps.practice.payment_pair import payment_parser
 from apps.practice.team_analysis import digest
 
 GOALS = {"verify": "核对付款情况", "recover": "核对追款依据", "defend": "核对付款抗辩"}
 ROLES = {"client": "委托方", "counterparty": "相对方"}
-STATES = {"已": "已付", "已经": "已付", "尚未": "未付", "未": "未付", "应": "应付", "应当": "应付",
-          "拟": "拟付", "": "状态待核"}
 LINE = re.compile(r"[^。！？!?；;\r\n]+[。！？!?；;]?")
 LIMIT = 100
 HINT_BYTES = 480
@@ -28,30 +26,18 @@ def _events(matter, pages, basis):
     parties = {matter.client_party.strip(): "client", matter.counterparty.strip(): "counterparty"}
     if len(parties) != 2 or "" in parties:
         return
-    name = "(?:" + "|".join(map(re.escape, parties)) + ")"
-    state = "(已经|尚未|应当|已|未|应|拟)?"
-    pattern = re.compile(rf"({name})\s*{state}\s*向\s*({name})\s*{state}\s*"
-                         r"(?:支付|给付|偿还|汇款|转账)\s*(本金|利息|违约金|尾款|货款|租金|服务费)?\s*(.{1,64})")
+    parse = payment_parser(parties)
     for page in pages:
         for sentence in LINE.finditer(page.text):
             raw = sentence[0]
             quote = raw.strip()
-            match = pattern.fullmatch(quote.rstrip("。；;").rstrip())
-            if not match or match[1] == match[3] or (match[2] and match[4]):
-                continue
-            token = normalized(match[6].strip())
-            values = list(mentions(token))
-            if len(values) != 1 or values[0][:2] != (0, len(token)):
-                continue
-            value, currency = values[0][2]
-            if not currency or value is None or value <= 0:
+            payment = parse(quote)
+            if not payment:
                 continue
             start = sentence.start() + len(raw) - len(raw.lstrip())
             yield dict(key=digest([basis, page.pk, start, quote]), material=page.material_id,
                        version=page.material.version_number, page=page.page_number, start=start,
-                       end=start + len(quote), quote=quote, payer=parties[match[1]], recipient=parties[match[3]],
-                       state=STATES[match[2] or match[4] or ""], purpose=match[5] or "",
-                       amount=format(value, "f"), currency=currency)
+                       end=start + len(quote), quote=quote, **payment)
 
 
 def _edge(event):

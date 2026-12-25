@@ -29,6 +29,8 @@ if (-not (Test-Path -LiteralPath .env.test)) {
 
 在本地填写空白密钥及测试密码。`POSTGRES_PASSWORD` 和 `LAW_TEST_POSTGRES_PASSWORD` 须相同。保留 `APP_ENV=test`、`MODEL_BACKEND=fixture` 和回环地址，确认端口 55433 可用。首次需要拉取镜像并安装锁定依赖。
 
+若 Windows 保留了 55433，可在运行下列命令前设置 `$env:LAW_TEST_PORT='45433'`，确保该端口空闲。在同一终端完成测试，保留 `.env.test` 中的 `DB_PORT=55433`。备用端口仅用于测试服务和测试设置。
+
 ```powershell
 docker compose --env-file .env.test -f compose.test.yaml -p law-test pull db
 if ($LASTEXITCODE) { throw '测试镜像未就绪' }
@@ -43,7 +45,7 @@ if ($LASTEXITCODE) { throw '测试镜像未就绪' }
 | --- | --- |
 | 了解功能和开发环境 | [实施计划与启动步骤](./law-firm-agent-implementation-plan.md) · [AI 实施计划](./law-firm-agent-ai-implementation-plan.md) |
 | 修改服务或桌面端 | [业务模块](./apps/practice/) · [接口契约](./contracts/api-v1.json) · [桌面源码](./desktop/src/) |
-| 评估模型及资料 | [工程题与证据核验](./scripts/r1/README.md) · [模型对照与配置](./scripts/r3/README.md) · [法源复核](./scripts/r6/README.md) |
+| 评估模型及资料 | [工程题与证据核验](./scripts/r1/README.md) · [模型对照与配置](./scripts/r3/README.md) · [结构化证据评测](./scripts/r10/README.md) · [法源复核](./scripts/r6/README.md) |
 | 判断能否交付 | [评测结果](./law-firm-agent-ai-evaluation.md) · [未关闭事项](./law-firm-agent-open-items.md) · [验收清单](./deploy/acceptance-checklist.md) |
 | 部署及接管 | [安装、升级和恢复](./deploy/README.md) · [独立复建](./scripts/ai14/handover.md) |
 

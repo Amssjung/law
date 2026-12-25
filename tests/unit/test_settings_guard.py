@@ -25,7 +25,7 @@ def _import_settings_test(overrides: dict[str, str]) -> subprocess.CompletedProc
     }
     env.update(overrides)
     return subprocess.run(
-        [sys.executable, "-c", "import config.settings_test"],
+        [sys.executable, "-c", "from config.settings_test import DATABASES; print(DATABASES['default']['PORT'])"],
         cwd=ROOT,
         env=env,
         text=True,
@@ -44,6 +44,16 @@ class SettingsGuardTests(SimpleTestCase):
         result = _import_settings_test({"POSTGRES_DB": "law_dev"})
         self.assertEqual(result.returncode, 1)
         self.assertIn("law_eval", result.stderr)
+
+    def test_test_port_override_is_limited_to_the_loopback_test_database(self):
+        for changes, port in (({}, "55433"), ({"LAW_TEST_PORT": "45433"}, "45433")):
+            result = _import_settings_test(changes)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), port)
+        for changes in ({"LAW_TEST_PORT": "5432"}, {"LAW_TEST_PORT": "45433", "DB_PORT": "55432"},
+                        {"LAW_TEST_PORT": "45433", "DB_HOST": "db"},
+                        {"LAW_TEST_PORT": "45433", "POSTGRES_DB": "law_dev"}):
+            self.assertEqual(_import_settings_test(changes).returncode, 1)
 
     def test_development_media_path_is_refused(self):
         result = _import_settings_test({"PRIVATE_MEDIA_ROOT": str(ROOT / "var" / "private")})
